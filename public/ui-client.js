@@ -11,16 +11,16 @@ const qqUI=(()=>{
     let timedOut=false;const timer=setTimeout(()=>{timedOut=true;controller.abort();},timeout);
     try{const r=await fetch(url,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',headers:{...(authToken?{Authorization:'Bearer '+authToken}:{}),...(body?{'Content-Type':'application/json'}:{})},signal:controller.signal,...(body?{body:JSON.stringify(body)}:{})});
       if(r.status===403){const e=new Error(authMessage);e.auth=true;throw e;}
-      if(blob){if(!r.ok)throw new Error(`附件读取失败：HTTP ${r.status}`);return await r.blob();}const data=await r.json();if(!r.ok)throw new Error(data.error||`HTTP ${r.status}`);return data;
-    }catch(e){if(timedOut)throw new Error(body?'操作请求超时，结果尚未确认，请先查看状态，勿重复提交。':'读取超时，将自动重试；已加载的数据仍保留。');if(e.name==='TypeError')throw new Error('无法连接本机服务，将自动重试；请确认服务已启动。');throw e;}finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
+      if(blob){if(!r.ok)throw new Error(`附件读取失败：HTTP ${r.status}`);return await r.blob();}const data=await r.json();if(!r.ok){const error=new Error(data.error||`HTTP ${r.status}`);error.status=r.status;throw error;}return data;
+    }catch(e){if(timedOut)throw new Error(body?'操作请求超时，结果尚未确认，请先查看状态，勿重复提交。':'读取超时，将自动重试；已加载的数据仍保留。');if(e.name==='TypeError')throw new Error(body?'连接中断，操作结果尚未确认，请先查看状态，勿重复提交。':'无法连接本机服务，将自动重试；请确认服务已启动。');throw e;}finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
   }
   async function ensureAuth(){
     if(authenticated)return;if(authFlight)return authFlight;
     authFlight=(async()=>{if(token){try{await raw('/api/session',{},null,10000,token);authenticated=true;token='';try{sessionStorage.removeItem('qq-codex-admin-token');}catch{}return;}catch(e){if(!e.auth)throw e;token='';try{sessionStorage.removeItem('qq-codex-admin-token');}catch{}}}await raw('/api/session');authenticated=true;})();
     try{await authFlight;}finally{authFlight=null;}
   }
-  async function request(url,body,signal,timeout,blob=false){
-    try{await ensureAuth();const d=await raw(url,body,signal,timeout,'',blob);banner.hidden=true;return d;}catch(e){if(e.auth)authenticated=false;if(e.name!=='AbortError')show(e);throw e;}
+  async function request(url,body,signal,timeout,blob=false,{localFeedback=false}={}){
+    try{await ensureAuth();const d=await raw(url,body,signal,timeout,'',blob);banner.hidden=true;return d;}catch(e){if(e.auth)authenticated=false;if(e.name!=='AbortError'&&(!localFeedback||e.auth))show(e);throw e;}
   }
   retry.onclick=()=>{document.dispatchEvent(new Event('qq-ui-retry'));};
   window.addEventListener('error',()=>show(new Error('页面脚本出错，请刷新页面重试；若仍失败，请查看本机服务记录。')));

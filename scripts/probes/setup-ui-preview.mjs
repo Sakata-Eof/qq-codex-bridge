@@ -5,7 +5,9 @@ import readline from 'node:readline';
 // In-memory fixtures only: never load app.mjs, runtime configuration, QQ or Codex.
 const publicDirectory = new URL('../../public/', import.meta.url);
 const scenarios = new Set(['ready', 'empty', 'error', 'auth', 'long']);
+const modelSaveModes = new Set(['normal', 'slow', 'reject', 'lost']);
 let scenario = 'ready';
+let modelSaveMode = 'normal';
 let entrySequence = 0;
 function fixture(empty = false, long = false) {
   const users = empty ? [] : ['personal', 'work'].map((name, index) => ({
@@ -20,6 +22,8 @@ function fixture(empty = false, long = false) {
     user: user.id,
     revision: 'demo-1',
     automatic: { enabled: index === 0, reviewEveryTurns: 10 },
+    sleep: { enabled: true, time: '03:00', timeZone: 'Asia/Hong_Kong' },
+    sleepStatus: { nextDay: '2026-11-05', lastAttempt: { day: '2026-11-04', status: index ? 'skipped' : 'completed', time: '2026-11-04T19:00:00Z', writes: index ? 0 : 1, truncated: long } },
     entries: index ? [] : [{
       id: 'demo-preference', text: '优先使用中文说明，涉及代码时保留 API 和文件名的原文。', origin: 'manual', category: 'preference', created: '2026-10-27T01:30:00Z',
     }, {
@@ -71,7 +75,7 @@ function fixture(empty = false, long = false) {
         '2026-10-27T02:00:03.000Z [演示] 已同步 14 个 QQ 指令',
         ...(long ? Array.from({ length: 20 }, (_, i) => `2026-10-27T02:01:${String(i).padStart(2, '0')}.000Z [演示] 很长的文件路径 C:\\Demo\\${'example-project\\'.repeat(12)}report-${i}.md`) : []),
       ],
-    }, memories, conversations, tasks,
+    }, memories, conversations, tasks,personas:new Map(users.map(user=>[user.id,{user:user.id,markdown:'# '+user.label+'的人格\n\n自然、简洁地交流；先把事情办妥。\n',revision:'demo-persona-1',custom:false}])),
   };
 }
 let data = fixture();
@@ -124,6 +128,7 @@ function historyPage(query) {
   return { records: selected.reverse(), total: matching.length, watermark: records.length, next: rows.length > limit ? encodeCursor(last.time, last.sequence) : null, limit };
 }
 const assets = new Map([
+  ['/persona.js',['persona.js','text/javascript']],
   ['/', ['setup.html', 'text/html']], ['/history', ['setup.html', 'text/html']], ['/setup.js', ['setup.js', 'text/javascript']], ['/history.js', ['history.js', 'text/javascript']], ['/ui-client.js', ['ui-client.js', 'text/javascript']],
 ]);
 const server = http.createServer(async (req, res) => {
@@ -144,6 +149,16 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/') && scenario === 'auth') return respond(res, 403, { error: '演示：登录已失效' });
     if (url.pathname.startsWith('/api/') && scenario === 'error') return respond(res, 503, { error: '演示：本机服务暂时不可用；输入 ready 可恢复连接' });
     if (req.method === 'GET' && url.pathname === '/api/status') return respond(res, 200, data.status);
+    if(url.pathname==='/api/persona'&&['GET','POST'].includes(req.method)){
+      const input=req.method==='POST'?await requestBody(req):null,user=input?.user||url.searchParams.get('user'),persona=data.personas.get(user);
+      if(!persona)return respond(res,400,{error:'需要指定已绑定账号'});
+      if(input){
+        if(input.revision!==persona.revision)return respond(res,409,{error:'人格已被其他页面修改，请重新加载后再保存。'});
+        if(typeof input.markdown!=='string'||!input.markdown.trim()||input.markdown.length>12000)return respond(res,400,{error:'人格 Markdown 需要 1–12000 个字符。'});
+        persona.markdown=input.markdown;persona.revision+='-next';persona.custom=true;
+      }
+      return respond(res,200,{...persona,limit:12000,...(input?{ok:true}:{})});
+    }
     if (req.method === 'GET' && url.pathname === '/api/history/accounts') return respond(res, 200, { qq: data.status.qq, storage: '离线合成示例', users: data.status.users.map(({ id, label }) => ({ id, label })) });
     if (req.method === 'GET' && url.pathname === '/api/history/sessions') {
       const conversations = conversationsFor(url.searchParams.get('user')), before = url.searchParams.get('before') ? decodeCursor(url.searchParams.get('before')) : null, limit = pageLimit(url.searchParams.get('limit'));
@@ -197,6 +212,10 @@ const server = http.createServer(async (req, res) => {
         const memory = memoryFor(input.user);
         if (input.revision !== memory.revision) throw new Error('演示记忆已变更，请刷新后重试');
         if (input.action === 'configure') memory.automatic = input.automatic;
+        else if (input.action === 'configure-sleep') {
+          if (typeof input.sleep?.enabled !== 'boolean' || typeof input.sleep.time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.sleep.time) || input.sleep.timeZone !== 'Asia/Hong_Kong') throw new Error('演示整理时间需要为 00:00–23:59，时区固定为香港时间');
+          memory.sleep = { ...input.sleep };
+        }
         else if (input.action === 'add') memory.entries.push({ id: `demo-new-${++entrySequence}`, text: String(input.text).trim(), origin: 'manual' });
         else if (input.action === 'update') {
           const entry = memory.entries.find(entry => entry.id === input.id);
@@ -217,7 +236,14 @@ const server = http.createServer(async (req, res) => {
         const user = data.status.users.find(user => user.id === (input.id || input.user));
         if (!user) throw new Error('演示账号不存在');
         if (url.pathname === '/api/user') user.workspace = input.workspace;
-        else user.model = { model: input.model, effort: input.effort || '默认', inherited: input.model === 'default' };
+        else {
+          const saveMode = modelSaveMode;
+          if (saveMode === 'slow') await new Promise(resolve => setTimeout(resolve, 3000));
+          if (saveMode === 'reject') return respond(res, 400, { error: '演示：此账号任务正在执行，模型未保存；待账号空闲后可重新保存。' });
+          user.model = { model: input.model === 'default' ? 'demo-codex' : input.model, effort: input.effort || 'high', inherited: input.model === 'default' };
+          if (saveMode === 'lost') { res.destroy(); return; }
+          return respond(res, 200, { ok: true, current: user.model });
+        }
       } else return respond(res, 404, { error: '此接口不在管理页离线演示范围内' });
       return respond(res, 200, { ok: true, mode: 'offline-preview' });
     }
@@ -228,7 +254,7 @@ const server = http.createServer(async (req, res) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
-console.log(JSON.stringify({ url: base, mode: 'offline-preview', scenario, productionDataTouched: false, scenarios: [...scenarios], controls: 'stdin: ready / empty / error / auth / long / quit; URL: /?scenario=long' }));
+console.log(JSON.stringify({ url: base, mode: 'offline-preview', scenario, modelSaveMode, productionDataTouched: false, scenarios: [...scenarios], controls: 'stdin: ready / empty / error / auth / long / quit; model-save normal|slow|reject|lost; URL: /?scenario=long' }));
 const input = readline.createInterface({ input: process.stdin });
 let closing = false;
 function close() {
@@ -242,7 +268,16 @@ function close() {
 input.on('line', line => {
   const command = line.trim();
   if (command === 'quit') return close();
-  try { setScenario(command); console.log(JSON.stringify({ scenario, note: '场景已切换，等待页面下一次状态轮询；所有数据仍仅在内存中' })); }
+  try {
+    if (command.startsWith('model-save ')) {
+      const value = command.slice('model-save '.length).trim();
+      if (!modelSaveModes.has(value)) throw new Error('模型保存模式应为 normal、slow、reject 或 lost');
+      modelSaveMode = value;
+      console.log(JSON.stringify({ modelSaveMode, note: '仅影响后续模型保存请求，所有数据仍仅在内存中' }));
+      return;
+    }
+    setScenario(command); console.log(JSON.stringify({ scenario, note: '场景已切换，等待页面下一次状态轮询；所有数据仍仅在内存中' }));
+  }
   catch (error) { console.log(error.message); }
 });
 process.on('SIGINT', close);

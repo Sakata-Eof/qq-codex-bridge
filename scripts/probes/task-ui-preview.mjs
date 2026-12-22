@@ -53,6 +53,7 @@ const assets = new Map([
   ['/', ['setup.html', 'text/html']], ['/history', ['setup.html', 'text/html']],
   ['/setup.js', ['setup.js', 'text/javascript']], ['/history.js', ['history.js', 'text/javascript']],
   ['/ui-client.js', ['ui-client.js', 'text/javascript']],
+  ['/persona.js', ['persona.js', 'text/javascript']],
 ]);
 const server = http.createServer(async (req, res) => {
   try {

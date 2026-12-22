@@ -10,9 +10,9 @@ test('browser sessions are shared credentials with expiry, signature and cross-o
 });
 function element(){return {children:[],childNodes:[],dataset:{},style:{},hidden:false,classList:{toggle(){}},append(...nodes){this.children.push(...nodes);this.childNodes=this.children;},prepend(...nodes){this.children.unshift(...nodes);},replaceChildren(...nodes){this.children=nodes;this.childNodes=nodes;},setAttribute(){},addEventListener(){},focus(){}};}
 function browserContext(fetch){
-  const elements=new Map(),storage=new Map(),listeners=new Map(),document={hidden:false,body:element(),createElement:element,querySelector:()=>element(),getElementById:id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);},
+  const elements=new Map(),storage=new Map(),listeners=new Map(),main=element(),document={hidden:false,body:element(),createElement:element,querySelector:()=>main,getElementById:id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);},
     addEventListener(type,callback){if(!listeners.has(type))listeners.set(type,new Set());listeners.get(type).add(callback);},removeEventListener(type,callback){listeners.get(type)?.delete(callback);},dispatchEvent(event){for(const callback of [...listeners.get(event.type)||[]])callback(event);return true;}};
-  return {elements,storage,context:vm.createContext({document,window:{addEventListener(){}},location:{hash:'',pathname:'/'},history:{replaceState(){}},sessionStorage:{getItem:key=>storage.get(key),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},fetch,AbortController,DOMException,setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){},URL,URLSearchParams,Event,console,performance})};
+  return {elements,storage,main,context:vm.createContext({document,window:{addEventListener(){}},location:{hash:'',pathname:'/'},history:{replaceState(){}},sessionStorage:{getItem:key=>storage.get(key),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},fetch,AbortController,DOMException,setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){},URL,URLSearchParams,Event,console,performance})};
 }
 const source=fs.readFileSync(new URL('../public/ui-client.js',import.meta.url),'utf8');
 const response=(status,data)=>({status,ok:status===200,json:async()=>data});
@@ -53,6 +53,16 @@ test('missing login reports an explicit auth error instead of silently returning
 });
 test('stalled reads time out, recover on next request and never retry a mutation automatically',async()=>{
   let stalled=true,mutations=0;const b=browserContext(async(url,opts)=>{if(url==='/api/session')return response(200,{});if(url==='/api/change')mutations++;if(stalled)return new Promise((_,reject)=>opts.signal.addEventListener('abort',()=>reject(new DOMException('cancel','AbortError')),{once:true}));return response(200,{recovered:true});});vm.runInContext(source,b.context);const client=vm.runInContext('qqUI',b.context);await assert.rejects(client.request('/api/status',null,null,5),/读取超时/);await assert.rejects(client.request('/api/change',{},null,5),/勿重复提交/);assert.equal(mutations,1);stalled=false;assert.equal((await client.request('/api/status')).recovered,true);
+});
+for(const status of [400,500])test(`UI request errors retain HTTP ${status} without replaying a mutation`,async()=>{
+  let writes=0;const b=browserContext(async(url)=>{if(url==='/api/session')return response(200,{});writes++;return response(status,{error:'model save unavailable'});});
+  vm.runInContext(source,b.context);const client=vm.runInContext('qqUI',b.context);
+  await assert.rejects(client.request('/api/model',{user:'A',model:'fast',effort:'low'}),error=>error.status===status&&error.message==='model save unavailable');assert.equal(writes,1);
+});
+for(const status of [400,403])test(`account-local feedback ${status===403?'keeps authentication guidance':'does not show a connection retry banner'}`,async()=>{
+  const b=browserContext(async url=>url==='/api/session'?response(200,{}):response(status,{error:'account busy'}));vm.runInContext(source,b.context);const client=vm.runInContext('qqUI',b.context);
+  await assert.rejects(client.request('/api/model',{user:'A',model:'fast'},null,10000,false,{localFeedback:true}));
+  assert.equal(b.main.children[0].hidden,status!==403);
 });
 test('history retries a failed first message page rather than leaving a selected session empty',async()=>{
   let attempts=0;const b=browserContext();b.context.qqUI={read:()=>null,write(){},async request(url){if(url.startsWith('/api/history/accounts'))return {qq:'READY',users:[{id:'A',label:'A'}]};if(url.startsWith('/api/history/sessions'))return {sessions:[{id:'one',title:'one',count:1,lastAt:new Date().toISOString()}],next:null};if(url.startsWith('/api/history/updates'))return {count:0};if(url.startsWith('/api/history?')){attempts++;if(attempts===1)throw new Error('first page temporarily failed');return {records:[{kind:'inbound',time:new Date().toISOString(),text:'RECOVERED'}],total:1,watermark:1,next:null};}throw new Error(url);}};b.elements.set('pageSize',{...element(),value:'30'});b.elements.set('search',{...element(),value:''});vm.runInContext(fs.readFileSync(new URL('../public/history.js',import.meta.url),'utf8'),b.context);await new Promise(r=>setImmediate(r));assert.equal(attempts,1);assert.equal(b.elements.get('pageInfo').textContent,'未读取到消息数量');await vm.runInContext('poll(true)',b.context);assert.equal(attempts,2);assert.equal(b.elements.get('messages').children.length,1);assert.match(b.elements.get('pageInfo').textContent,/共 1 条/);

@@ -142,7 +142,7 @@ function preview(file,container,account){
     finally{button.disabled=false;}
   };
 }
-function render(records){
+function render(records,highlightLatest=false){
   const merged=records.filter(r=>r.mergedInto).length;records=records.filter(r=>!r.mergedInto);
   history$('messages').replaceChildren();history$('empty').hidden=records.length>0;history$('empty').textContent=thread?(history$('search').value?'没有匹配的消息':'这个会话暂无消息'):'请选择会话';
   if(!records.length&&merged)history$('empty').textContent='本页的重复结果已合并到对应的发送消息，可翻页查看。';
@@ -152,7 +152,12 @@ function render(records){
     if(r.kind==='result'&&!r.partialDelivery){const info=document.createElement('div');info.className='status';info.textContent='Codex 已保存结果；尚未找到内容一致的 QQ 发送记录。';div.append(info);}
     if(r.buttons?.length){const info=document.createElement('div');info.className='status';info.textContent='按钮：'+r.buttons.join(' · ');div.append(info);}
     if(r.attachments?.length){const info=document.createElement('div');info.className='status';info.textContent=r.attachments.map(a=>`${a.filename||a.type}${a.size?' · '+Math.round(a.size/1024)+' KB':''}`).join('；');div.append(info);}
-    for(const f of r.files||[])preview(f,div,user);if(r.file)preview(r.file,div,user);return div;});history$('messages').append(...nodes);return {displayed:records.length,merged};
+    for(const f of r.files||[])preview(f,div,user);if(r.file)preview(r.file,div,user);return div;});history$('messages').append(...nodes);
+  if(highlightLatest&&nodes.length){
+    nodes.at(-1).dataset.arrival='true';
+    nodes.at(-1).scrollIntoView?.({block:'nearest'});
+  }
+  return {displayed:records.length,merged};
 }
 function renderSessions(){
   const sig=JSON.stringify(sessions.map(s=>({id:s.id,title:s.title,count:s.count})))+'|'+thread+'|'+sessionNext;if(sig===sessionSignature){syncControls();return;}sessionSignature=sig;
@@ -172,10 +177,10 @@ async function selectAccount(id){
   if(viewLoading()||id===user)return;invalidate();accountLoading=true;user=id;taskView.reset(id);qqUI.write('qq-history-user',id);thread='';sessions=[];sessionNext=null;sessionSignature='';resetPage('正在读取会话…');history$('search').value='';history$('sessionTitle').textContent='请选择会话';history$('sessions').replaceChildren();history$('moreSessions').hidden=true;history$('rename').hidden=true;history$('renameForm').hidden=true;history$('exported').hidden=true;for(const el of history$('users').children)el.classList.toggle('selected',el.dataset.id===user);syncControls();
   try{await loadSessions();if(lifecycle===historyLifecycleEpoch&&!sessions.length){history$('empty').textContent='暂无会话，QQ 发送新任务后会在这里出现';history$('pageInfo').textContent='0 条消息';}}finally{if(lifecycle===historyLifecycleEpoch){accountLoading=false;syncControls();void taskView.refresh();}}
 }
-async function loadPage(){
+async function loadPage(highlightLatest=false){
   if(!historyActive||!user||!thread)return;const epoch=invalidate(),controller=request=new AbortController();pageLoading=true;syncControls();
   try{const d=await historyAPI('/api/history?'+new URLSearchParams({user,thread,q:history$('search').value,limit:history$('pageSize').value,...(pageStack.at(-1)?{before:pageStack.at(-1)}:{})}),null,controller.signal);if(epoch!==generation)return;
-    pageFailed=false;hasPage=true;next=d.next;watermark=d.watermark;const visible=render(d.records);history$('historyFeed')?.scrollTo?.({top:0,behavior:'instant'});history$('pageInfo').textContent=`第 ${pageStack.length} 页 · 本页 ${visible.displayed} 条 / 共 ${d.total} 条记录${visible.merged?`（合并 ${visible.merged} 条重复结果）`:''}`;
+    pageFailed=false;hasPage=true;next=d.next;watermark=d.watermark;const visible=render(d.records,highlightLatest);if(!highlightLatest)history$('historyFeed')?.scrollTo?.({top:0,behavior:'instant'});history$('pageInfo').textContent=`第 ${pageStack.length} 页 · 本页 ${visible.displayed} 条 / 共 ${d.total} 条记录${visible.merged?`（合并 ${visible.merged} 条重复结果）`:''}`;
   }catch(e){if(epoch===generation&&e.name!=='AbortError'){pageFailed=true;error(e);}}finally{if(epoch===generation){await afterPaint();if(epoch===generation){pageLoading=false;syncControls();}}}
 }
 async function poll(force=false){
@@ -187,7 +192,7 @@ async function poll(force=false){
 }
 history$('search').oninput=e=>{if(navigationBlocked(e))return;clearTimeout(searchTimer);invalidate();searchTimer=setTimeout(()=>{pageStack=[''];void loadPage();},300);};
 history$('pageSize').onchange=e=>{if(navigationBlocked(e))return;pageStack=[''];void loadPage();};history$('older').onclick=e=>{if(navigationBlocked(e))return;if(next){pageStack.push(next);void loadPage();}};history$('newer').onclick=e=>{if(navigationBlocked(e))return;if(pageStack.length>1){pageStack.pop();void loadPage();}};
-history$('latest').onclick=history$('newMessages').onclick=e=>{if(navigationBlocked(e))return;pageStack=[''];void loadPage();};history$('moreSessions').onclick=e=>{if(!navigationBlocked(e))void loadSessions(true).catch(error);};
+history$('latest').onclick=history$('newMessages').onclick=e=>{if(navigationBlocked(e))return;pageStack=[''];void loadPage(e?.currentTarget===history$('newMessages'));};history$('moreSessions').onclick=e=>{if(!navigationBlocked(e))void loadSessions(true).catch(error);};
 history$('rename').onclick=e=>{if(navigationBlocked(e))return;history$('titleInput').value=sessions.find(s=>s.id===thread)?.title||'';history$('renameForm').hidden=false;history$('titleInput').focus();};history$('cancelRename').onclick=()=>{history$('renameForm').hidden=true;};
 history$('renameForm').onsubmit=async e=>{e.preventDefault();if(navigationBlocked(e))return;const account=user,id=thread;try{const d=await historyAPI('/api/history/title',{user:account,thread:id,title:history$('titleInput').value});if(account===user&&id===thread){const s=sessions.find(x=>x.id===id);if(s)s.title=d.title;renderSessions();history$('renameForm').hidden=true;}}catch(e){if(account===user&&id===thread)error(e);}};
 history$('export').onclick=async()=>{if(!historyActive||!user||!thread||viewLoading()||exporting)return;const account=user,id=thread;exporting=true;syncControls();try{const d=await historyAPI('/api/export',{user:account,thread:id});if(account===user&&id===thread){history$('exported').textContent=`已导出本会话 ${d.count} 条记录：${d.file}`;history$('exported').hidden=false;}}catch(e){if(account===user&&id===thread)error(e);}finally{exporting=false;syncControls();}};
