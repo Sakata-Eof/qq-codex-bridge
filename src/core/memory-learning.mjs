@@ -11,7 +11,7 @@ export const memoryToolSpec={
   },required:['action']}
 };
 const result=(success,data)=>({success,contentItems:[{type:'inputText',text:JSON.stringify(data)}]});
-const publicSnapshot=snapshot=>({revision:snapshot.revision,automatic:snapshot.automatic,entries:snapshot.entries.map(memoryEntryView),...(snapshot.entry?{entry:snapshot.entry}:{}),...(snapshot.unchanged?{unchanged:true}:{})});
+const publicSnapshot=snapshot=>({revision:snapshot.revision,automatic:snapshot.automatic,sleep:snapshot.sleep,entries:snapshot.entries.map(memoryEntryView),...(snapshot.entry?{entry:snapshot.entry}:{}),...(snapshot.unchanged?{unchanged:true}:{})});
 export function runMemoryTool(memory,args,source){
   try{
     if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(key=>!argumentKeys.includes(key))||!['list','remember','update'].includes(args.action))throw new MemoryError('无效的账号记忆操作');

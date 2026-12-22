@@ -5,6 +5,12 @@ import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 export const UNASSIGNED='__unassigned__';
 const cursor=row=>Buffer.from(JSON.stringify([row.time,row.id])).toString('base64url');
+function memoryTime(value){
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value))throw new Error('记忆回顾需要有效的 ISO 时间范围');
+  const local=new Date(value.slice(0,19)+'Z'),date=new Date(value);
+  if(!Number.isFinite(date.getTime())||!Number.isFinite(local.getTime())||local.toISOString().slice(0,19)!==value.slice(0,19))throw new Error('记忆回顾需要有效的 ISO 时间范围');
+  return date.toISOString();
+}
 export class History {
   constructor(config,runtime){
     this.config=config;this.runtime=runtime;fs.mkdirSync(runtime,{recursive:true});this.databaseFile=path.join(runtime,'history.sqlite');
@@ -47,6 +53,37 @@ export class History {
     if(!thread||!messageId)return;this.transaction(()=>{this.ensureThread(user,thread,undefined,title);this.stmt("UPDATE messages SET thread_id=?,payload=json_set(payload,'$.threadId',?) WHERE user=? AND message_id=? AND thread_id<>?").run(thread,thread,user,messageId,thread);});
   }
   read(user){return this.stmt('SELECT payload FROM messages WHERE user=? ORDER BY id').all(user).map(x=>JSON.parse(x.payload));}
+  /** Account-owned QQ text only; raw imported sessions and control replies are not evidence. */
+  memorySources(user,{start,end,after=0,limit=100,maxChars=48000}={}){
+    if(typeof user!=='string'||!user.trim())throw new Error('记忆回顾需要指定账号');
+    start=memoryTime(start);end=memoryTime(end);
+    if(start>=end||!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>1000||!Number.isSafeInteger(maxChars)||maxChars<1||maxChars>1000000)throw new Error('记忆回顾的范围或分页参数无效');
+    const sources=[];let scan=after,totalChars=0;
+    // SQL removes routine controls early. The remaining /codex candidates are checked with
+    // the same whitespace rule as the bridge, in bounded batches rather than loading a day.
+    const select=this.stmt(`SELECT m.id,m.thread_id,m.message_id,m.text,m.payload FROM messages m
+      WHERE m.user=? AND m.time>=? AND m.time<? AND m.id>? AND m.kind='inbound'
+        AND m.thread_id<>? AND length(trim(m.thread_id))>0 AND length(trim(m.message_id))>0
+        AND json_extract(m.payload,'$.source') IS NOT 'codex-import' AND length(trim(m.text))>0
+        AND (substr(ltrim(m.text),1,1)<>'/' OR substr(ltrim(m.text),1,6)='/codex')
+      ORDER BY m.id LIMIT 100`);
+    const completed=this.stmt(`SELECT payload FROM messages WHERE user=? AND message_id=? AND thread_id=?
+      AND kind='result' AND json_extract(payload,'$.status')='completed' ORDER BY time DESC,id DESC LIMIT 1`);
+    for(;;){
+      const rows=select.all(user,start,end,scan,UNASSIGNED);
+      for(const row of rows){
+        scan=row.id;let text=row.text.trim();
+        if(text.startsWith('/')){if(!/^\/codex\s+/u.test(text))continue;text=text.replace(/^\/codex\s+/u,'').trim();}
+        if(!text)continue;
+        const entry=JSON.parse(row.payload),result=completed.get(user,row.message_id,row.thread_id),answer=result?JSON.parse(result.payload):null;
+        const assistant=typeof answer?.text==='string'?answer.text:'',userText=text.slice(0,8000),assistantText=assistant.slice(0,4000),chars=userText.length+assistantText.length;
+        // Always admit the first source so a long message cannot stall the durable cursor.
+        if(sources.length&&(sources.length>=limit||totalChars+chars>maxChars))return {sources,next:sources.at(-1).cursor,hasMore:true};
+        sources.push({messageId:row.message_id,threadId:row.thread_id,turnId:typeof answer?.turnId==='string'?answer.turnId:typeof entry.turnId==='string'?entry.turnId:'',chat:typeof entry.chat==='string'?entry.chat:'',group:entry.group===true,userText,assistantText,validatedOutcome:false,cursor:row.id,...(text.length>8000?{userTextTruncated:true}:{}),...(assistant.length>4000?{assistantTextTruncated:true}:{})});totalChars+=chars;
+      }
+      if(rows.length<100)return {sources,next:sources.at(-1)?.cursor??after,hasMore:false};
+    }
+  }
   migrateLegacy(user){
     const file=path.join(this.folder(user),'messages.jsonl');if(!fs.existsSync(file)||this.unchanged(user,file))return;
     const entries=fs.readFileSync(file,'utf8').split('\n').filter(Boolean).flatMap(line=>{try{return [JSON.parse(line)];}catch{return [];}}),threads=new Map(entries.filter(x=>x.messageId&&x.threadId).map(x=>[x.messageId,x.threadId]));

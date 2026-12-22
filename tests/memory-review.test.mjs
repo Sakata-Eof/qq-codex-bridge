@@ -99,7 +99,7 @@ test('turn snapshots remain account-local and no plaintext conversation is persi
 test('disabling automatic memory during a running review prevents writes',async t=>{
   const f=fixture(t);f.runner.record(f.source('one'));const {promise}=await start(f,{force:true});
   f.memory.change({action:'configure',revision:f.memory.snapshot().revision,automatic:{enabled:false,reviewEveryTurns:2}});
-  assert.equal(f.request(remember(f.memory.snapshot().revision)).success,false);assert.equal(f.memory.snapshot().entries.length,0);f.complete();await promise;
+  assert.equal(f.request(remember(f.memory.snapshot().revision)).success,false);assert.equal(f.memory.snapshot().entries.length,0);f.complete();assert.equal(await promise,false);assert.equal(f.runner.status().lastAttempt.status,'write_failed');
   assert.equal(f.runner.record(f.source('two')),false);assert.equal(await f.runner.flush({force:true}),false);
 });
 
@@ -132,4 +132,66 @@ test('corrupted review state disables the worker without exposing stored data or
   const f=fixture(t);f.runner.stop();fs.writeFileSync(f.runner.file,'{broken state');
   f.runner=new MemoryReview({rpc:f.rpc,memory:f.memory,cwd:f.root,skillPath:path.join(f.root,'SKILL.md'),log:message=>f.logs.push(message)});
   assert.equal(f.runner.status().unavailable,true);assert.equal(f.runner.record(f.source('one')),false);assert.equal(await f.runner.flush({force:true}),false);assert.equal(f.rpc.calls.length,0);assert(f.logs.every(message=>!message.includes(f.root)));
+});
+
+test('daily historical profile review preserves periodic sources and reports only distinct confirmed writes',async t=>{
+  const f=fixture(t),finished=[];let claims=0;
+  f.runner.record(f.source('periodic','仅供轮次回顾的原话。'));const periodicBefore=fs.readFileSync(f.runner.file,'utf8');
+  const historical=f.source('qq-day-42','我是一名软件工程师，常用 Windows 笔记本。',{threadId:'daily-account-thread',turnId:'history-record:42',cursor:42});
+  const promise=f.runner.reviewSources([historical],{
+    beforeStart:()=>{claims++;assert.equal(f.rpc.calls.length,0);},
+    onFinish:result=>finished.push(result),context:'整理 2026-11-04 香港时间当天的对话。',
+  });
+  await until(()=>f.runner.run?.turnId);
+  const input=f.rpc.calls.find(call=>call.method==='turn/start').params.input[0].text;
+  assert.match(input,/2026-11-04/);assert.match(input,/我是一名软件工程师/);assert.doesNotMatch(input,/仅供轮次回顾的原话/);
+  const args={action:'remember',revision:f.memory.snapshot().revision,text:'用户是一名软件工程师。',category:'profile',evidence:'我是一名软件工程师'};
+  assert.equal(f.request(args,{callId:'daily-profile'}).success,true);
+  const revision=f.memory.snapshot().revision;
+  assert.equal(f.request(args,{callId:'daily-profile'}).success,true);assert.equal(f.memory.snapshot().revision,revision);
+  const duplicate=f.request({...args,revision});assert.equal(duplicate.success,true);assert.equal(JSON.parse(duplicate.contentItems[0].text).unchanged,true);
+  f.complete();assert.equal(await promise,true);assert.equal(claims,1);assert.deepEqual(finished,[{status:'completed',writes:1}]);
+  const entry=f.memory.snapshot().entries[0];assert.equal(entry.category,'profile');assert.equal(entry.source.messageId,'qq-day-42');assert.equal(entry.source.threadId,'daily-account-thread');assert.equal(entry.source.turnId,'history-record:42');assert.equal(entry.evidence,'我是一名软件工程师');
+  assert.equal(f.runner.status().pendingTurns,1);assert.equal(fs.readFileSync(f.runner.file,'utf8'),periodicBefore);assert.equal(await f.runner.flush(),false);
+  f.runner.record(f.source('next'));const periodic=await start(f);
+  const periodicInput=f.rpc.calls.filter(call=>call.method==='turn/start').at(-1).params.input[0].text;
+  assert.match(periodicInput,/仅供轮次回顾的原话/);f.complete();assert.equal(await periodic.promise,true);
+});
+
+test('external review defers busy or disabled accounts without claiming a daily attempt',async t=>{
+  const f=fixture(t);let claims=0;const options={beforeStart:()=>claims++};
+  f.idle=false;assert.equal(await f.runner.reviewSources([f.source()],options),false);f.idle=true;
+  assert.equal(await f.runner.reviewSources([f.source()],{...options,canWrite:()=>false}),false);
+  f.memory.change({action:'configure',revision:f.memory.snapshot().revision,automatic:{enabled:false,reviewEveryTurns:2}});
+  assert.equal(await f.runner.reviewSources([f.source()],options),false);assert.equal(claims,0);assert.equal(f.rpc.calls.length,0);
+  f.memory.change({action:'configure',revision:f.memory.snapshot().revision,automatic:{enabled:true,reviewEveryTurns:2}});
+  const first=f.runner.reviewSources([f.source()],options);await until(()=>f.runner.run?.turnId);
+  assert.equal(await f.runner.reviewSources([f.source('second')],options),false);assert.equal(claims,1);assert.equal(f.rpc.calls.filter(call=>call.method==='thread/start').length,1);
+  f.complete();assert.equal(await first,true);
+});
+
+test('a failed durable claim ends external review before contacting Codex and preserves periodic work',async t=>{
+  const f=fixture(t),finished=[];f.runner.record(f.source('periodic'));const before=fs.readFileSync(f.runner.file,'utf8');
+  assert.equal(await f.runner.reviewSources([f.source('historical')],{beforeStart:()=>{throw new Error('unavailable state file '+f.root);},onFinish:result=>finished.push(result)}),false);
+  assert.equal(f.rpc.calls.length,0);assert.equal(f.runner.busy,false);assert.deepEqual(finished,[{status:'failed',writes:0}]);assert.equal(f.runner.status().pendingTurns,1);assert.equal(fs.readFileSync(f.runner.file,'utf8'),before);assert(f.logs.every(message=>!message.includes(f.root)));
+});
+
+test('disabling daily writes mid-review blocks writes and reports failure without replaying them',async t=>{
+  const f=fixture(t),finished=[];let enabled=true;
+  const promise=f.runner.reviewSources([f.source()],{canWrite:()=>enabled,onFinish:result=>finished.push(result)});await until(()=>f.runner.run?.turnId);
+  enabled=false;const rejected=f.request(remember(f.memory.snapshot().revision));assert.equal(rejected.success,false);assert.match(rejected.contentItems[0].text,/已关闭/);assert.equal(f.memory.snapshot().entries.length,0);
+  assert.equal(f.request({action:'list'}).success,true);enabled=true;
+  assert.equal(f.request(remember(f.memory.snapshot().revision)).success,false);assert.equal(f.memory.snapshot().entries.length,0);
+  f.complete();assert.equal(await promise,false);assert.deepEqual(finished,[{status:'write_failed',writes:0}]);assert.equal(f.rpc.calls.filter(call=>call.method==='thread/start').length,1);
+});
+
+test('daily evidence stays within the provided account history and cannot quote another account',async t=>{
+  const a=fixture(t),b=fixture(t),finished=[];
+  const sourceA=a.source('a-history','我是一名 ACCOUNT_A_ENGINEER。',{turnId:'history-record:11'}),sourceB=b.source('b-history','我是一名 ACCOUNT_B_ARTIST。',{turnId:'history-record:12'});
+  b.runner.record(sourceB);
+  const promise=a.runner.reviewSources([sourceA],{onFinish:result=>finished.push(result)});await until(()=>a.runner.run?.turnId);
+  const input=a.rpc.calls.find(call=>call.method==='turn/start').params.input[0].text;assert.match(input,/ACCOUNT_A_ENGINEER/);assert.doesNotMatch(input,/ACCOUNT_B_ARTIST/);
+  assert.equal(a.request({action:'remember',revision:a.memory.snapshot().revision,text:'用户是一名艺术家。',category:'profile',evidence:'ACCOUNT_B_ARTIST'}).success,false);
+  assert.equal(a.memory.snapshot().entries.length,0);assert.equal(b.memory.snapshot().entries.length,0);assert.equal(b.rpc.calls.length,0);
+  a.complete();assert.equal(await promise,false);assert.deepEqual(finished,[{status:'write_failed',writes:0}]);
 });

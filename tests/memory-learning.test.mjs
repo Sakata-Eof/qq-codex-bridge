@@ -33,6 +33,40 @@ test('automatic settings default without creating storage and changes invalidate
   const reopened=new Memory(a.globalFile,a.privateFile);assert.deepEqual(reopened.snapshot().automatic,{enabled:false,reviewEveryTurns:5});
 });
 
+test('sleep settings default and migrate old account settings without writing on reads',t=>{
+  const {a,b}=fixture(t),expected={enabled:true,time:'03:00',timeZone:'Asia/Hong_Kong'};
+  assert.deepEqual(a.snapshot().sleep,expected);assert.deepEqual(tool(a,{action:'list'}).sleep,expected);assert.equal(fs.existsSync(path.dirname(a.privateFile)),false);
+  const legacy={automatic:{enabled:true,reviewEveryTurns:12},forgotten:['a'.repeat(64)]};
+  a.write(a.settingsFile,legacy);const before=fs.readFileSync(a.settingsFile,'utf8');
+  assert.deepEqual(a.snapshot().sleep,expected);assert.deepEqual(a.snapshot().automatic,legacy.automatic);assert.equal(fs.readFileSync(a.settingsFile,'utf8'),before);
+  let current=a.change({revision:a.snapshot().revision,action:'configure-sleep',sleep:{enabled:false,time:'23:59',timeZone:'Asia/Hong_Kong'}});
+  assert.deepEqual(current.sleep,{enabled:false,time:'23:59',timeZone:'Asia/Hong_Kong'});assert.deepEqual(b.snapshot().sleep,expected);assert.deepEqual(a.settings().forgotten,legacy.forgotten);
+  // The sleep switch governs scheduled review, while immediate learning still follows the main automatic switch.
+  assert.equal(remember(a).success,true);
+  current=a.change({revision:a.snapshot().revision,action:'configure',automatic:{enabled:false,reviewEveryTurns:5}});
+  assert.deepEqual(current.sleep,{enabled:false,time:'23:59',timeZone:'Asia/Hong_Kong'});assert.equal(remember(a).success,false);
+  const manual=a.add('retain this account policy');a.remove(manual.id);
+  assert.deepEqual(a.snapshot().sleep,current.sleep);assert.equal(a.settings().forgotten.length,2);
+  const reopened=new Memory(a.globalFile,a.privateFile);assert.deepEqual(reopened.snapshot().sleep,current.sleep);assert.deepEqual(reopened.snapshot().automatic,{enabled:false,reviewEveryTurns:5});
+});
+
+test('sleep configuration rejects malformed policies and stale readers without partial writes',t=>{
+  const {a}=fixture(t),initial=a.snapshot();
+  let current=a.change({revision:initial.revision,action:'configure-sleep',sleep:{enabled:true,time:'00:00',timeZone:'Asia/Hong_Kong'}});
+  const before=fs.readFileSync(a.settingsFile,'utf8');
+  const invalid=[null,[],{},
+    {enabled:1,time:'03:00',timeZone:'Asia/Hong_Kong'},
+    {enabled:true,time:'03:00'},
+    {enabled:true,time:'03:00',timeZone:'UTC'},
+    {enabled:true,time:'03:00',timeZone:'Asia/Hong_Kong',path:'other-account'},
+    ...['3:00','24:00','23:60','-1:00','00:00x'].map(time=>({enabled:true,time,timeZone:'Asia/Hong_Kong'}))];
+  for(const sleep of invalid){assert.throws(()=>a.change({revision:current.revision,action:'configure-sleep',sleep}),/睡眠整理/);assert.equal(fs.readFileSync(a.settingsFile,'utf8'),before);assert.equal(a.snapshot().revision,current.revision);}
+  current=a.change({revision:current.revision,action:'configure-sleep',sleep:{enabled:true,time:'23:59',timeZone:'Asia/Hong_Kong'}});
+  assert.throws(()=>a.change({revision:initial.revision,action:'configure-sleep',sleep:{enabled:false,time:'03:00',timeZone:'Asia/Hong_Kong'}}),/发生变化/);assert.equal(a.snapshot().revision,current.revision);
+  const saved=a.settings();a.write(a.settingsFile,{...saved,sleep:{enabled:true,time:'99:00',timeZone:'Asia/Hong_Kong'}});
+  assert.equal(tool(a,{action:'list'}).success,false);assert.equal(JSON.stringify(tool(a,{action:'list'})).includes(a.settingsFile),false);
+});
+
 test('automatic writes require fresh revisions and duplicates do not change files or consume capacity',t=>{
   const {a}=fixture(t),initial=a.snapshot(),saved=remember(a),before=fs.readFileSync(a.privateFile,'utf8');
   const stale=remember(a,{revision:initial.revision});assert.equal(stale.success,false);assert.equal(stale.status,409);assert.equal(fs.readFileSync(a.privateFile,'utf8'),before);

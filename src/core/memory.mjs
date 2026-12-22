@@ -7,7 +7,9 @@ export class MemoryError extends Error {
 }
 
 const revisionOf=data=>crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex');
-const defaults=()=>({automatic:{enabled:true,reviewEveryTurns:10},forgotten:[]});
+const defaultSleep=()=>({enabled:true,time:'03:00',timeZone:'Asia/Hong_Kong'});
+const validSleep=sleep=>sleep&&typeof sleep==='object'&&!Array.isArray(sleep)&&Object.keys(sleep).every(key=>['enabled','time','timeZone'].includes(key))&&typeof sleep.enabled==='boolean'&&typeof sleep.time==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(sleep.time)&&sleep.timeZone==='Asia/Hong_Kong';
+const defaults=()=>({automatic:{enabled:true,reviewEveryTurns:10},sleep:defaultSleep(),forgotten:[]});
 export const normalizeMemoryText=text=>text.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
 const textHash=text=>revisionOf(normalizeMemoryText(text));
 export function memoryEntryView(entry){
@@ -35,13 +37,15 @@ export class Memory {
     if(!fs.existsSync(this.settingsFile))return defaults();
     const data=JSON.parse(fs.readFileSync(this.settingsFile,'utf8'));
     if(!data||typeof data!=='object'||typeof data.automatic?.enabled!=='boolean'||!Number.isInteger(data.automatic.reviewEveryTurns)||data.automatic.reviewEveryTurns<1||data.automatic.reviewEveryTurns>200||!Array.isArray(data.forgotten)||data.forgotten.some(hash=>typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)))throw new Error('Invalid memory settings');
-    return {automatic:{enabled:data.automatic.enabled,reviewEveryTurns:data.automatic.reviewEveryTurns},forgotten:data.forgotten};
+    const sleep=data.sleep===undefined?defaultSleep():data.sleep;
+    if(!validSleep(sleep))throw new Error('Invalid sleep memory settings');
+    return {automatic:{enabled:data.automatic.enabled,reviewEveryTurns:data.automatic.reviewEveryTurns},sleep:{enabled:sleep.enabled,time:sleep.time,timeZone:sleep.timeZone},forgotten:data.forgotten};
   }
   snapshot(){
     const entries=this.read(this.privateFile);
     if(!Array.isArray(entries)||entries.some(entry=>!entry||typeof entry.id!=='string'||typeof entry.text!=='string'))throw new Error('Invalid private memory data');
     const settings=this.settings();
-    return {entries,revision:revisionOf({entries,settings}),automatic:settings.automatic};
+    return {entries,revision:revisionOf({entries,settings}),automatic:settings.automatic,sleep:settings.sleep};
   }
   current(revision){
     if(typeof revision!=='string'||!/^[a-f0-9]{64}$/.test(revision))throw new MemoryError('请先加载账号记忆，再保存修改');
@@ -49,13 +53,17 @@ export class Memory {
     if(revision!==snapshot.revision)throw new MemoryError('账号记忆已发生变化，请重新加载后再保存；本次修改尚未写入',409);
     return snapshot;
   }
-  change({revision,action,id,text,automatic}){
-    if(!['add','update','remove','configure'].includes(action))throw new MemoryError('无效的记忆操作');
+  change({revision,action,id,text,automatic,sleep}){
+    if(!['add','update','remove','configure','configure-sleep'].includes(action))throw new MemoryError('无效的记忆操作');
     if(['update','remove'].includes(action)&&(typeof id!=='string'||!id))throw new MemoryError('需要指定记忆编号');
     const snapshot=this.current(revision);
     if(action==='configure'){
       if(!automatic||typeof automatic!=='object'||Array.isArray(automatic)||Object.keys(automatic).some(key=>!['enabled','reviewEveryTurns'].includes(key))||typeof automatic.enabled!=='boolean'||!Number.isInteger(automatic.reviewEveryTurns)||automatic.reviewEveryTurns<1||automatic.reviewEveryTurns>200)throw new MemoryError('自动记忆需要启用状态及 1–200 轮的回顾间隔');
       this.write(this.settingsFile,{...this.settings(),automatic:{enabled:automatic.enabled,reviewEveryTurns:automatic.reviewEveryTurns}});return this.snapshot();
+    }
+    if(action==='configure-sleep'){
+      if(!validSleep(sleep))throw new MemoryError('睡眠整理需要启用状态、HH:MM 格式的每日时间及 Asia/Hong_Kong 时区');
+      this.write(this.settingsFile,{...this.settings(),sleep:{enabled:sleep.enabled,time:sleep.time,timeZone:sleep.timeZone}});return this.snapshot();
     }
     let entries=snapshot.entries,nextSettings;
     if(action==='add')entries.push({id:crypto.randomBytes(4).toString('hex'),text:memoryText(text),created:new Date().toISOString()});

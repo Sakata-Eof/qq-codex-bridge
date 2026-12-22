@@ -1,7 +1,8 @@
 import { MemoryError, memoryEntryView } from '../core/memory.mjs';
 
-function memoryDTO(user,snapshot){
-  return {user:user.id,revision:snapshot.revision,automatic:snapshot.automatic,entries:snapshot.entries.map(memoryEntryView)};
+function memoryDTO(user,snapshot,accounts){
+  const sleepStatus=accounts.sleepStatus?.(user);
+  return {user:user.id,revision:snapshot.revision,automatic:snapshot.automatic,sleep:snapshot.sleep,entries:snapshot.entries.map(memoryEntryView),...(sleepStatus!==undefined?{sleepStatus}:{})};
 }
 
 /** Mounted only after the application's Host, Origin and UI authorization checks. */
@@ -25,7 +26,7 @@ export function createMemoryRoutes({config,accounts,base,respond,body}){
       // QQ /remember and /forget therefore cannot interleave with an HTTP mutation.
       const memory=accounts.memory(user);
       const snapshot=req.method==='GET'?memory.snapshot():memory.change(input);
-      respond(res,200,{...(req.method==='POST'?{ok:true}:{}),...memoryDTO(user,snapshot)});return true;
+      respond(res,200,{...(req.method==='POST'?{ok:true}:{}),...memoryDTO(user,snapshot,accounts)});return true;
     }catch(error){
       if(error instanceof MemoryError)respond(res,error.status,{error:error.message});
       else respond(res,503,{error:'账号记忆暂时不可用，请稍后重新加载'});

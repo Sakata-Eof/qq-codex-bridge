@@ -149,3 +149,17 @@ test('private memory HTTP configures per-account learning and exposes only safe 
   const visible=(await f.request('/api/memory/private?user=A')).body;
   assert.equal(visible.entries[0].origin,'automatic');assert.equal(visible.entries[0].category,'preference');assert.equal(visible.entries[0].manualEdited,true);assert.equal(visible.entries[0].source.messageId,'message-A');assert.equal(visible.entries[0].evidence,'请用中文');assert.equal(JSON.stringify(visible).includes('PRIVATE'),false);
 });
+
+test('private memory HTTP configures isolated sleep schedules and reads status without starting Codex',async t=>{
+  const f=await httpFixture(t),expected={enabled:true,time:'03:00',timeZone:'Asia/Hong_Kong'};
+  const initial=await f.request('/api/memory/private?user=A');assert.equal(initial.status,200);assert.deepEqual(initial.body.sleep,expected);assert.equal(Object.hasOwn(initial.body,'sleepStatus'),false);
+  const inspected=[];
+  f.accounts.sleepStatus=user=>{inspected.push(user.id);return {nextDay:'2026-11-05',lastAttempt:{day:'2026-11-04',status:user.id==='A'?'completed':'skipped',time:'2026-11-04T19:00:00Z'}};};
+  const changed=await f.request('/api/memory/private',{user:'A',revision:initial.body.revision,action:'configure-sleep',sleep:{enabled:false,time:'04:15',timeZone:'Asia/Hong_Kong'}});
+  assert.equal(changed.status,200);assert.equal(changed.body.ok,true);assert.deepEqual(changed.body.sleep,{enabled:false,time:'04:15',timeZone:'Asia/Hong_Kong'});assert.equal(changed.body.sleepStatus.lastAttempt.status,'completed');assert.deepEqual(changed.body.automatic,{enabled:true,reviewEveryTurns:10});
+  const other=await f.request('/api/memory/private?user=B');assert.deepEqual(other.body.sleep,expected);assert.equal(other.body.sleepStatus.lastAttempt.status,'skipped');assert.deepEqual(inspected,['A','B']);
+  assert.equal((await f.request('/api/memory/private',{user:'A',revision:initial.body.revision,action:'configure-sleep',sleep:expected})).status,409);
+  const before=fs.readFileSync(f.memory('A').settingsFile,'utf8');
+  for(const sleep of [{enabled:true,time:'24:00',timeZone:'Asia/Hong_Kong'},{enabled:'yes',time:'03:00',timeZone:'Asia/Hong_Kong'},{enabled:true,time:'03:00',timeZone:'UTC'},{enabled:true,time:'03:00',timeZone:'Asia/Hong_Kong',user:'B'}])assert.equal((await f.request('/api/memory/private',{user:'A',revision:changed.body.revision,action:'configure-sleep',sleep})).status,400);
+  assert.equal(fs.readFileSync(f.memory('A').settingsFile,'utf8'),before);assert.deepEqual(f.memory('B').snapshot().sleep,expected);
+});
