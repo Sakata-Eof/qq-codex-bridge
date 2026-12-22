@@ -12,4 +12,6 @@ work/
 /verification*.json
 /*.png
 __pycache__/
+.qq-reactions/
+.qq-outgoing/
 .venv/

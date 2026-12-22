@@ -13,6 +13,8 @@ import {
   verificationDir,
   defaultUsersRoot,
   probeWorkspaceDir,
+  defaultPersonaFile,
+  reactionSkillDirectory,
 } from '../src/paths.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -21,7 +23,7 @@ const readSource = relative => fs.readFileSync(path.join(projectRoot, relative),
 test('central paths resolve from the package root rather than the process working directory', () => {
   assert.equal(projectRoot, path.resolve(root));
   assert.equal(JSON.parse(readSource('package.json')).name, 'qq-codex-local-bridge');
-  for (const value of [projectRoot, runtimeDir, exportsDir, publicDir, scriptsDir, verificationDir, defaultUsersRoot, probeWorkspaceDir]) {
+  for (const value of [projectRoot, runtimeDir, exportsDir, publicDir, scriptsDir, verificationDir, defaultUsersRoot, probeWorkspaceDir,defaultPersonaFile,reactionSkillDirectory]) {
     assert.equal(typeof value, 'string');
     assert(path.isAbsolute(value), `expected an absolute path: ${value}`);
   }
@@ -41,6 +43,7 @@ test('new account workspaces stay inside the project and outside private runtime
 });
 
 test('static pages and media commands resolve to existing resources through central paths', () => {
+  assert(fs.statSync(defaultPersonaFile).isFile());assert(fs.statSync(path.join(reactionSkillDirectory,'SKILL.md')).isFile());
   assert.equal(publicDir, path.join(projectRoot, 'public'));
   assert.equal(scriptsDir, path.join(projectRoot, 'scripts'));
   for (const name of ['setup.html', 'setup.js', 'history.html', 'history.js', 'ui-client.js']) {
