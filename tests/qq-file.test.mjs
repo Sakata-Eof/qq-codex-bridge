@@ -7,6 +7,8 @@ import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { QQ } from '../src/qq/client.mjs';
+import { qqSourceRef } from '../src/qq/source-ref.mjs';
+import { Media } from '../src/media/processor.mjs';
 
 const MiB=1024*1024,origin='https://file.qq.com';
 const event=()=>({id:'file-source',user:'owner',chat:'owner',group:false});
@@ -16,9 +18,19 @@ async function fixture(t){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'qq-file-'));
   const previous=getGlobalDispatcher(),agent=new MockAgent();agent.disableNetConnect();setGlobalDispatcher(agent);
   t.after(async()=>{setGlobalDispatcher(previous);await agent.close();fs.rmSync(root,{recursive:true,force:true});});
-  const qq=new QQ({},()=>{}),calls=[],sent=[],file=path.join(root,'output.bin');
+  const logs=[],qq=new QQ({},line=>logs.push(line)),calls=[],sent=[],file=path.join(root,'output.bin');
   qq.on('sent',entry=>sent.push(entry));
-  return {qq,calls,sent,file,agent,pool:agent.get(origin)};
+  return {qq,calls,sent,file,agent,pool:agent.get(origin),logs};
+}
+
+function attachmentFailure(logs){
+  const prefix='QQ 附件投递异常 ';
+  const failures=logs.filter(line=>line.startsWith(prefix));
+  assert.equal(failures.length,1);
+  const record=JSON.parse(failures[0].slice(prefix.length));
+  assert.equal(record.sourceRef,qqSourceRef(event()));
+  assert(Number.isSafeInteger(record.elapsedMs)&&record.elapsedMs>=0);
+  return record;
 }
 
 function writePattern(file,size){
@@ -65,14 +77,80 @@ test('files above 50 MiB upload every byte in QQ-provided parts with exact hashe
   assert.deepEqual(await f.qq.sendFile(event(),f.file),{acceptedParts:1,totalParts:1,truncated:false});
   assert.equal(uploads.length,parts.length);assert(uploads.at(-1).size<block);
   assert.equal(f.calls.filter(x=>x.endpoint.endsWith('/messages')).length,1);assert.equal(f.sent.length,1);
+  assert.deepEqual(f.logs,[]);
   f.agent.assertNoPendingInterceptors();
 });
 
-test('a QQ upload rejection retains the original error and never retries or posts a message',async t=>{
-  const f=await fixture(t),failure=Object.assign(new Error('QQ HTTP 400 业务错误 40094001'),{status:400,code:40094001});fs.writeFileSync(f.file,'platform decides');
-  f.qq.api=async(endpoint,body)=>{f.calls.push({endpoint,body});throw failure;};
-  await assert.rejects(f.qq.sendFile(event(),f.file),err=>err===failure&&err.definite===true&&err.uncertain===false&&err.acceptedParts===0);
-  assert.equal(f.calls.length,1);assert.match(f.calls[0].endpoint,/\/upload_prepare$/);assert.equal(f.sent.length,0);assert.equal(f.qq.counts.size,0);
+test('a QQ API upload rejection logs its code and trace without response content or a message attempt',async t=>{
+  const f=await fixture(t);fs.writeFileSync(f.file,'platform decides');
+  f.qq.token=async()=> 'private-token';
+  f.agent.get('https://api.bot.qq.com').intercept({path:'/v2/users/owner/upload_prepare',method:'POST'})
+    .reply(413,{err_code:40094001,message:'private response body'},{headers:{'x-tps-trace-id':'prepare-trace:42'}});
+  await assert.rejects(f.qq.sendFile(event(),f.file),err=>err.status===413&&err.code===40094001&&err.definite===true&&err.uncertain===false&&err.acceptedParts===0);
+  const {stage,httpStatus,qqCode,traceId}=attachmentFailure(f.logs);
+  assert.deepEqual({stage,httpStatus,qqCode,traceId},{stage:'upload_prepare',httpStatus:413,qqCode:40094001,traceId:'prepare-trace:42'});
+  assert.doesNotMatch(f.logs.join('\n'),/owner|file-source|output\.bin|private response body|private-token/);
+  assert.equal(f.sent.length,0);assert.equal(f.qq.counts.size,0);f.agent.assertNoPendingInterceptors();
+});
+
+test('a presigned PUT fetch failure records nested network codes without disclosing its URL or error text',async t=>{
+  const f=await fixture(t),data=Buffer.from('small upload');fs.writeFileSync(f.file,data);
+  const signedPath='/private-path?signature=private-signature';
+  const failure=new AggregateError([
+    Object.assign(new Error('private IPv6 address'),{code:'ENETUNREACH'}),
+    Object.assign(new Error('private IPv4 address'),{code:'ECONNREFUSED'})
+  ],'private cause');
+  f.pool.intercept({path:signedPath,method:'PUT'}).replyWithError(failure);
+  f.qq.api=async(endpoint,body)=>{
+    f.calls.push({endpoint,body});
+    return {upload_id:'private-upload-id',parts:[{index:0,block_size:data.length,presigned_url:origin+signedPath}]};
+  };
+  await assert.rejects(f.qq.sendFile(event(),f.file),err=>err.message==='fetch failed'&&err.definite===true&&err.uncertain===false);
+  const {stage,part,partCount,transportCodes}=attachmentFailure(f.logs);
+  assert.deepEqual({stage,part,partCount,transportCodes},{stage:'upload_part',part:1,partCount:1,transportCodes:['ENETUNREACH','ECONNREFUSED']});
+  assert.doesNotMatch(f.logs.join('\n'),/owner|file-source|output\.bin|private|https:/);
+  assert.equal(f.calls.length,1);assert.equal(f.sent.length,0);f.agent.assertNoPendingInterceptors();
+});
+
+test('attachment failures distinguish a storage HTTP response from the API part confirmation',async t=>{
+  const f=await fixture(t),data=Buffer.from('small upload'),qqApi=f.agent.get('https://api.bot.qq.com');fs.writeFileSync(f.file,data);
+  f.qq.token=async()=> 'private-token';
+  qqApi.intercept({path:'/v2/users/owner/upload_prepare',method:'POST'})
+    .reply(200,{upload_id:'private-upload-id',parts:[{index:7,block_size:data.length,presigned_url:origin+'/part'}]}).times(2);
+  f.pool.intercept({path:'/part',method:'PUT'}).reply(503,'private body');
+  f.pool.intercept({path:'/part',method:'PUT'}).reply(200,'');
+  qqApi.intercept({path:'/v2/users/owner/upload_part_finish',method:'POST'})
+    .reply(400,{code:40093002},{headers:{'x-tps-trace-id':'finish-trace'}});
+  await assert.rejects(f.qq.sendFile(event(),f.file),/QQ 分片上传 HTTP 503/);
+  const storage=attachmentFailure(f.logs);
+  assert.equal(storage.stage,'upload_part');assert.equal(storage.httpStatus,503);assert.equal(storage.part,1);
+  f.logs.length=0;
+  await assert.rejects(f.qq.sendFile(event(),f.file),/QQ HTTP 400 业务错误 40093002/);
+  const finish=attachmentFailure(f.logs);
+  assert.equal(finish.stage,'upload_part_finish');assert.equal(finish.httpStatus,400);assert.equal(finish.part,1);
+  assert.equal(finish.attempts,1);assert.equal(finish.qqCode,40093002);assert.equal(finish.traceId,'finish-trace');
+  assert.equal(f.sent.length,0);f.agent.assertNoPendingInterceptors();
+});
+
+test('an attachment failure during token acquisition records both stages',async t=>{
+  const f=await fixture(t);fs.writeFileSync(f.file,'small upload');
+  f.agent.get('https://api.bot.qq.com').intercept({path:'/app/getAppAccessToken',method:'POST'})
+    .reply(502,{message:'private response'},{headers:{'x-tps-trace-id':'token-trace'}});
+  await assert.rejects(f.qq.sendFile(event(),f.file),err=>err.status===502&&err.definite===true);
+  const record=attachmentFailure(f.logs);
+  assert.equal(record.stage,'upload_prepare');assert.equal(record.requestStage,'token');
+  assert.equal(record.httpStatus,502);assert.equal(record.traceId,'token-trace');
+  assert.equal(f.sent.length,0);f.agent.assertNoPendingInterceptors();
+});
+
+test('an audio conversion failure records the stage and omits command output and file path',async t=>{
+  const f=await fixture(t);
+  const media=new Media({},f.qq,{run:async()=>{throw Object.assign(new Error('private FFmpeg command and path'),{code:'ENOENT'});}});
+  await assert.rejects(media.sendFile(event(),f.file+'.flac'),err=>err.code==='ENOENT'&&err.definite===true);
+  const record=attachmentFailure(f.logs);
+  assert.equal(record.stage,'convert');assert.equal(record.reason,'audio_conversion_failed');assert.equal(record.transportCode,'ENOENT');
+  assert.doesNotMatch(f.logs.join('\n'),/private|FFmpeg|output\.bin/);
+  assert.equal(f.sent.length,0);
 });
 
 test('a message timeout after file upload stays uncertain without a second delivery attempt',async t=>{
@@ -86,6 +164,8 @@ test('a message timeout after file upload stays uncertain without a second deliv
     throw failure;
   };
   await assert.rejects(f.qq.sendFile(event(),f.file),err=>err===failure&&err.uncertain===true&&err.accepted===false&&err.acceptedParts===0);
+  const record=attachmentFailure(f.logs);
+  assert.equal(record.stage,'message');assert.equal(record.sequence,1);assert.equal(record.transportCode,'UND_ERR_HEADERS_TIMEOUT');
   assert.equal(f.calls.filter(x=>x.endpoint.endsWith('/messages')).length,1);assert.equal(f.qq.counts.get('file-source'),1);assert.equal(f.sent.length,0);
   f.agent.assertNoPendingInterceptors();
 });

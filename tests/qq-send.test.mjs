@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { QQ } from '../src/qq/client.mjs';
 import { menu } from '../src/qq/controls.mjs';
+import { formatReleaseNotice } from '../src/ops/release-notifications.mjs';
 
 const event=(extra={})=>({id:'source-message',user:'owner',chat:'owner',group:false,...extra});
 const messageBody=call=>call.body.msg_type===2?call.body.markdown.content:call.body.content;
@@ -123,6 +124,22 @@ test('announcements use one native message without reply identifiers and preserv
   assert.deepEqual(result,response);assert.equal(f.calls.length,1);const {endpoint,body}=f.calls[0];
   assert.equal(endpoint,'/v2/users/recipient%2Fid/messages');assert.equal(body.msg_type,2);assert(body.markdown.content.includes('**发布说明**'));
   assert.equal(Object.hasOwn(body,'msg_id'),false);assert.equal(Object.hasOwn(body,'msg_seq'),false);assert.equal(f.qq.counts.size,0);
+});
+
+test('standard release heading and topic survive native Markdown and a definite plain fallback',async()=>{
+  const text=formatReleaseNotice({title:'每日睡眠整理',text:'每日凌晨整理用户事实、偏好与经验。'});
+  const native=fixture();await native.qq.sendAnnouncement({id:'recipient'},text);
+  assert.equal(native.calls.length,1);assert.equal(native.calls[0].body.msg_type,2);assert.equal(messageBody(native.calls[0]),text);
+  const fallback=fixture();let attempts=0;
+  fallback.qq.api=async(endpoint,body)=>{fallback.calls.push({endpoint,body});if(++attempts===1)throw error('definite format rejection',{code:40034127});return {id:'plain-notice'};};
+  await fallback.qq.sendAnnouncement({id:'recipient'},text);assert.deepEqual(fallback.calls.map(({body})=>body.msg_type),[2,0]);assert(fallback.calls.every(call=>messageBody(call)===text));
+  for(const {body} of [...native.calls,...fallback.calls]){assert.equal(Object.hasOwn(body,'msg_id'),false);assert.equal(Object.hasOwn(body,'msg_seq'),false);}
+});
+
+test('a standard release notice timeout preserves its heading and is never posted twice',async()=>{
+  const f=fixture(),text=formatReleaseNotice({title:'每日睡眠整理',text:'只发送一次。'}),failure=error('request timed out',{code:'UND_ERR_CONNECT_TIMEOUT'});
+  f.qq.api=async(endpoint,body)=>{f.calls.push({endpoint,body});throw failure;};
+  await assert.rejects(f.qq.sendAnnouncement({id:'recipient'},text),err=>err===failure);assert.equal(f.calls.length,1);assert.equal(f.calls[0].body.msg_type,2);assert.equal(messageBody(f.calls[0]),text);
 });
 
 test('announcements accept 1400 characters and reject oversized notices before any extra POST',async()=>{

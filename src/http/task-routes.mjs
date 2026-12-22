@@ -1,4 +1,5 @@
 import { TASK_CODE_LABELS } from '../core/task-stages.mjs';
+import { qqSourceRef } from '../qq/source-ref.mjs';
 
 const text=(value,max=256)=>typeof value==='string'?value.slice(0,max):'';
 const count=value=>Number.isSafeInteger(value)&&value>=0?value:0;
@@ -9,11 +10,15 @@ function taskDTO(task,events=false){
   const result={};
   for(const key of ['id','user','chat','title','stage','stageLabel','executionStatus','executionLabel','deliveryStatus','deliveryLabel','threadId','turnId','parentTaskId','createdAt','updatedAt'])result[key]=text(task[key],key==='title'?160:256);
   result.group=Boolean(task.group);result.eventCount=count(task.eventCount);
-  result.sourceIds=Array.isArray(task.sourceIds)?task.sourceIds.slice(0,100).map(value=>text(value)).filter(Boolean):[];
-  if(events)result.events=(Array.isArray(task.events)?task.events:[]).filter(event=>!event.user||event.user===task.user).slice(-100).map(event=>{
-    const code=Object.hasOwn(TASK_CODE_LABELS,event.code)?event.code:'';
-    return {stage:text(event.stage),label:text(event.label),code,codeLabel:code?TASK_CODE_LABELS[code]:'',createdAt:text(event.createdAt||event.time)};
-  });
+  const sourceIds=Array.isArray(task.sourceIds)?task.sourceIds.slice(0,100).filter(id=>typeof id==='string'&&id):[];
+  result.sourceIds=sourceIds.map(value=>text(value));
+  if(events){
+    result.sourceRefs=sourceIds.map(id=>qqSourceRef({user:task.user,chat:task.chat,group:result.group,id}));
+    result.events=(Array.isArray(task.events)?task.events:[]).filter(event=>!event.user||event.user===task.user).slice(-100).map(event=>{
+      const code=Object.hasOwn(TASK_CODE_LABELS,event.code)?event.code:'';
+      return {stage:text(event.stage),label:text(event.label),code,codeLabel:code?TASK_CODE_LABELS[code]:'',createdAt:text(event.createdAt||event.time)};
+    });
+  }
   return result;
 }
 

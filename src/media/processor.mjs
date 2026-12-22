@@ -16,7 +16,7 @@ export class Media {
     for(let i=0;i<4;i++){
       const r=await this.fetchMedia(current,{redirect:'manual',signal:AbortSignal.timeout(60000)});
       if([301,302,303,307,308].includes(r.status)){await r.body?.cancel();current=safeMediaURL(new URL(r.headers.get('location'),current).href);continue;}
-      if(!r.ok){await r.body?.cancel();throw new Error(`附件下载 HTTP ${r.status}`);}
+      if(!r.ok){await r.body?.cancel();throw Object.assign(new Error(`附件下载 HTTP ${r.status}`),{status:r.status});}
       const temporary=target+'.'+crypto.randomBytes(8).toString('hex')+'.part';
       try{await pipeline(r.body,fs.createWriteStream(temporary,{flags:'wx'}));fs.renameSync(temporary,target);return target;}
       finally{fs.rmSync(temporary,{force:true});}
@@ -73,9 +73,15 @@ export class Media {
     return file;
   }
   async sendFile(e,file){
-    try{
-      if(['.flac','.m4a','.aac','.aiff','.aif','.amr'].includes(path.extname(file).toLowerCase())){const target=file+'.qq.mp3';await this.runCommand(this.config.ffmpeg,['-v','error','-y','-i',file,'-ac','1','-ar','24000',target],{windowsHide:true,timeout:120000});file=target;}
-    }catch(err){throw Object.assign(err,{definite:true,uncertain:false,acceptedParts:0});}
+    if(['.flac','.m4a','.aac','.aiff','.aif','.amr'].includes(path.extname(file).toLowerCase())){
+      const target=file+'.qq.mp3',start=Date.now();
+      try{await this.runCommand(this.config.ffmpeg,['-v','error','-y','-i',file,'-ac','1','-ar','24000',target],{windowsHide:true,timeout:120000});}
+      catch(err){
+        this.qq.logFileFailure?.(e,'convert',err,{elapsedMs:Date.now()-start,reason:'audio_conversion_failed'});
+        throw Object.assign(err,{definite:true,uncertain:false,acceptedParts:0});
+      }
+      file=target;
+    }
     return this.qq.sendFile(e,file);
   }
   async smoke(e,cwd){
