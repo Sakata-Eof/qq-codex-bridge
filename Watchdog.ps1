@@ -7,6 +7,8 @@ $stopFlag = Join-Path $runtime 'stop.flag'
 $watchdogLog = Join-Path $runtime 'watchdog.log'
 $stderrLog = Join-Path $runtime 'stderr.log'
 $watchdogRun = [guid]::NewGuid().ToString('N')
+$nextLogRetention = [DateTime]::MinValue
+$logRetentionScript = Join-Path $bridgeRoot 'src\ops\log-retention.mjs'
 
 function Write-WatchdogEvent {
     param([string]$Event, [hashtable]$Details = @{})
@@ -18,6 +20,29 @@ function Write-WatchdogEvent {
         foreach ($key in $Details.Keys) { $record[$key] = $Details[$key] }
         [IO.File]::AppendAllText($watchdogLog, (($record | ConvertTo-Json -Compress) + [Environment]::NewLine))
     } catch { [Console]::Error.WriteLine('Watchdog diagnostics log could not be written.') }
+}
+
+function Invoke-WatchdogLogRetention {
+    param($Service)
+    $now = [DateTime]::UtcNow
+    if ($now -lt $script:nextLogRetention) { return }
+    $script:nextLogRetention = $now.AddDays(1)
+    try {
+        $runtimeNode = $Service.Path
+        if (-not $runtimeNode) { $runtimeNode = Resolve-BridgeNode $bridgeRoot }
+        $output = & $runtimeNode $logRetentionScript '--watchdog' 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'Log retention helper failed.' }
+        $report = $output | ConvertFrom-Json
+        if ($report.errors.Count) {
+            $script:nextLogRetention = $now.AddHours(1)
+            Write-WatchdogEvent 'log_retention_failed' @{errors=@($report.errors); removedRecords=$report.removedRecords}
+        } elseif ($report.removedRecords) {
+            Write-WatchdogEvent 'log_retention_applied' @{retentionDays=$report.retentionDays; removedRecords=$report.removedRecords}
+        }
+    } catch {
+        $script:nextLogRetention = $now.AddHours(1)
+        Write-WatchdogEvent 'log_retention_failed' @{reason='helper_failed'; hresult=$_.Exception.HResult}
+    }
 }
 
 function Get-StderrSummary {
@@ -78,7 +103,7 @@ try {
         $phase = 'monitor_service'
         $observed = [Diagnostics.Stopwatch]::StartNew()
         try { $null = $child.Handle } catch { } # Keep an exit status handle for an adopted process.
-
+        Invoke-WatchdogLogRetention $child
         $wasHealthy = $false
         $failures = 0
         $exitReason = 'process_exit'
@@ -88,7 +113,7 @@ try {
             $child.Refresh()
             if ($child.HasExited) { break }
             if ([DateTime]::UtcNow -lt $nextHealthCheck) { continue }
-
+            Invoke-WatchdogLogRetention $child
             if (Test-BridgeHealth) {
                 if (-not $wasHealthy -or $failures) {
                     Write-WatchdogEvent 'service_healthy' @{servicePid=$child.Id; previousHealthFailures=$failures; observedMs=$observed.ElapsedMilliseconds}

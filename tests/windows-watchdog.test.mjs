@@ -33,6 +33,11 @@ test('Windows watchdog recovers a crashed fixture and honors safe lifecycle oper
   for (const name of ['WindowsLifecycle.ps1', 'Build-WindowsLauncher.ps1', 'WindowsLauncher.cs']) {
     fs.copyFileSync(new URL(`../scripts/ops/${name}`, import.meta.url), path.join(ops, name));
   }
+  const serviceOps=path.join(root,'src/ops');
+  fs.mkdirSync(serviceOps,{recursive:true});
+  fs.copyFileSync(new URL('../src/ops/log-retention.mjs',import.meta.url),path.join(serviceOps,'log-retention.mjs'));
+  const archived=path.join(runtime,'watchdog.log.1');
+  fs.writeFileSync(archived,JSON.stringify({time:'2000-01-01T00:00:00.000Z',event:'expired_fixture'})+'\n');
   fs.writeFileSync(path.join(runtime, 'config.json'), JSON.stringify({adminToken: 'fixture-token'}));
   fs.writeFileSync(path.join(runtime, 'windows-host.json'), JSON.stringify({nodePath: process.execPath}));
   fs.writeFileSync(path.join(root, 'server.mjs'), `
@@ -100,6 +105,8 @@ else { throw 'Unsupported fixture mode' }
   await run('start');
   const firstPid = pid();
   assert.equal(alive(firstPid), true);
+  await waitFor(() => records().some(row=>row.event==='log_retention_applied'&&row.removedRecords===1));
+  assert.equal(fs.existsSync(archived),false);
 
   await t.test('a busy service rejects restart and retains its running process and recovery', async () => {
     fs.writeFileSync(path.join(runtime, 'busy.flag'), 'busy');
