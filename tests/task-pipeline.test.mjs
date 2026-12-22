@@ -11,6 +11,8 @@ import { History } from '../src/history/store.mjs';
 import { TaskStore } from '../src/history/task-store.mjs';
 import { QQ } from '../src/qq/client.mjs';
 import { Media } from '../src/media/processor.mjs';
+import { CodexRPC } from '../src/core/codex.mjs';
+import { qqSourceRef } from '../src/qq/source-ref.mjs';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const event=(id,text='任务',extra={})=>({id,text,user:'owner',chat:'owner',group:false,attachments:[],quoted:[],...extra});
@@ -76,11 +78,46 @@ test('a successful supplement links its own task to the original recipient and f
 });
 
 test('failed supplement preparation is independent and cannot fail or replace its running parent',async t=>{
-  const f=fixture(t),original=event('original'),bad=event('bad','坏附件');await f.bridge.handle(original);
-  f.bridge.media={prepare:async()=>{throw new Error('private attachment detail');}};
+  const f=fixture(t),original=event('original'),bad=event('bad','坏附件'),logs=[];await f.bridge.handle(original);
+  f.bridge.log=line=>logs.push(line);
+  f.bridge.media={prepare:async()=>{throw Object.assign(new Error('private attachment detail'),{status:403});}};
   await f.bridge.handle(bad);
   assert.equal(f.task(original).executionStatus,'running');assert.equal(f.task(bad).executionStatus,'failed');assert.equal(f.task(bad).parentTaskId,null);
   assert.equal(f.session(original).event,original);assert.equal(f.task(bad).events.at(-1).code,'prepare_failed');
+  assert.deepEqual(JSON.parse(logs[0].replace('桥接任务异常 ','')),{
+    sourceRef:qqSourceRef(bad),task:bad.taskId.slice(0,8),stage:'media_prepare',reason:'prepare_failed',httpStatus:403
+  });
+  assert(!logs.join('\n').includes('private attachment detail'));
+});
+
+test('failed model turns log a known category and HTTP status without raw model details',async t=>{
+  const f=fixture(t),e=event('model-source','private prompt'),logs=[];
+  f.bridge.log=line=>logs.push(line);
+  await f.bridge.handle(e);
+  const session=f.session(e);
+  f.rpc.emit('notification',{method:'turn/completed',params:{threadId:session.threadId,turn:{
+    id:session.turnId,status:'failed',error:{
+      message:'private model error',additionalDetails:'private response body',
+      codexErrorInfo:{responseStreamDisconnected:{httpStatusCode:503,extra:'private response field'}}
+    }
+  }}});
+  await session.deliveryPromise;
+  assert.equal(f.task(e).executionStatus,'failed');
+  assert.deepEqual(JSON.parse(logs[0].replace('桥接任务异常 ','')),{
+    sourceRef:qqSourceRef(e),task:e.taskId.slice(0,8),stage:'turn_completed',reason:'model_failed',
+    modelErrorKind:'responseStreamDisconnected',httpStatus:503
+  });
+  assert.doesNotMatch(logs.join('\n'),/private|model-source/);
+});
+
+test('RPC timeout diagnostics record the method without logging request values',async()=>{
+  const logs=[],rpc=new CodexRPC(undefined,{}, {log:line=>logs.push(line),scope:'account'});
+  rpc.write=()=>{};
+  await assert.rejects(rpc.call('turn/start',{input:'private input'},1),error=>error.rpcFailure==='timeout'&&!error.definite);
+  assert.deepEqual(JSON.parse(logs[0].replace('Codex 进程诊断 ','')),{
+    event:'rpc_timeout',scope:'account',rpcMethod:'turn/start',rpcFailure:'timeout',timeoutMs:1
+  });
+  assert.doesNotMatch(logs.join('\n'),/private input/);
 });
 
 test('approval and question controls change only the original task and status replies are not result delivery',async t=>{

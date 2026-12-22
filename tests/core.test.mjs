@@ -198,3 +198,52 @@ test('failed, partial, file and foreign account or session deliveries never hide
   const {h}=historyFixture();const result={kind:'result',messageId:'m',threadId:'one',recordId:'result',time:'2026-10-08T00:00:01Z',text:'完整任务结果XYZ',status:'completed'};h.record('A',result);for(const [user,extra] of [['B',{}],['A',{threadId:'two'}],['A',{file:'own.txt'}],['A',{buttons:['确认']}],['A',{time:'2026-10-08T00:00:00Z'}]])h.record(user,{...result,kind:'outbound',recordId:Math.random().toString(),time:'2026-10-08T00:00:02Z',...extra});assert.equal(h.page('A',{thread:'one'}).records.find(x=>x.kind==='result').mergedInto,undefined);
   h.record('A',{kind:'outbound',messageId:'m',threadId:'one',time:'2026-10-08T00:00:03Z',text:'完整任务\n（结果较长，完整内容保存在本机配置页。）'});const partial=h.page('A',{thread:'one'}).records.find(x=>x.kind==='result');assert.equal(partial.partialDelivery,true);assert.equal(partial.mergedInto,undefined);assert.equal(partial.text,result.text);h.record('A',{kind:'error',messageId:'fail',threadId:'one',text:'执行失败'});h.record('A',{kind:'outbound',messageId:'fail',threadId:'one',text:'执行失败'});assert.equal(h.page('A',{thread:'one'}).records.find(x=>x.kind==='error').mergedInto,undefined);h.close();
 });
+function requestMcp(f,id,overrides={}){
+  const params={threadId:'thread-1',turnId:'turn-1',mode:'form',serverName:'node_repl',
+    requestedSchema:{type:'object',properties:{}},message:'Allow tool?',
+    _meta:{codex_approval_kind:'mcp_tool_call',persist:['session','always'],tool_name:'js',tool_params:{code:'nodeRepl.write(42)'}},
+    ...overrides};
+  f.rpc.emit('request',{method:'mcpServer/elicitation/request',id,params});
+}
+test('MCP approval recovers in status and accepts only the current call',async()=>{
+  const f=fixture(),cards=[];
+  f.bridge.send=async(e,text,buttons,options)=>{if(options?.card)cards.push({text,buttons,card:options.card});};
+  await f.bridge.handle(f.event('计算'));requestMcp(f,71);
+  await f.bridge.handle(f.event('/status'));
+  assert.equal(cards.length,2);
+  const {text,buttons,card}=cards[1];
+  assert.match(text,/node_repl[\s\S]*工具：js[\s\S]*nodeRepl.write\(42\)/);
+  assert.match(card.markdown,/调用参数/);assert.doesNotMatch(text,/always|session/);
+  const data=buttons[0][0].action.data;
+  await f.bridge.handle({...f.event(data),user:'B',chat:'B'});
+  await f.bridge.handle(f.event('/approve 1 bad'));
+  await f.bridge.handle(f.event('/answer 1 yes'));
+  assert.equal(f.rpc.replies.length,0);
+  await f.bridge.handle(f.event(data));await f.bridge.handle(f.event(data));
+  assert.deepEqual(f.rpc.replies,[{id:71,result:{action:'accept',content:{}}}]);
+  requestMcp(f,72);await f.bridge.handle(f.event('/deny 2'));
+  assert.deepEqual(f.rpc.replies.at(-1),{id:72,result:{action:'decline',content:null}});
+  requestMcp(f,73);f.rpc.emit('notification',{method:'serverRequest/resolved',params:{threadId:'thread-1',requestId:73}});
+  await f.bridge.handle(f.event('/approve 3'));assert.equal(f.rpc.replies.length,2);
+});
+test('MCP unsupported interactions cancel without disclosing details or attributing a refusal',async()=>{
+  const f=fixture();await f.bridge.handle(f.event('计算'));
+  const cases=[{mode:'url',url:'https://private.invalid'},{_meta:null},{turnId:null},
+    {requestedSchema:{type:'object',properties:{private:{type:'string'}}}},
+    {_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'js',tool_params:{api_key:'private'}}}];
+  for(const [i,p] of cases.entries()){
+    requestMcp(f,80+i,p);assert.match(f.sent.at(-1).text,/桥接器已取消/);
+    assert.doesNotMatch(f.sent.at(-1).text,/private/);
+  }
+  requestMcp(f,90,{turnId:'stale'});
+  assert.equal(f.bridge.questions.size,0);
+  assert.equal(f.rpc.replies.length,cases.length+1);
+  for(const reply of f.rpc.replies)assert.deepEqual(reply.result,{action:'cancel',content:null});
+});
+test('MCP tool arguments stay out of group chats',async()=>{
+  const f=fixture();f.config.allowedGroups=['group'];
+  await f.bridge.handle({...f.event('计算'),group:true,chat:'group'});
+  requestMcp(f,99);
+  assert.deepEqual(f.rpc.replies,[{id:99,result:{action:'cancel',content:null}}]);
+  assert.match(f.sent.at(-1).text,/群聊/);assert.doesNotMatch(f.sent.at(-1).text,/nodeRepl/);
+});
