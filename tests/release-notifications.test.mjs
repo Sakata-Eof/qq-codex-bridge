@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ReleaseNotifications } from '../src/ops/release-notifications.mjs';
+import { ReleaseNotifications, formatReleaseNotice } from '../src/ops/release-notifications.mjs';
 
 const release={id:'mobile-message-combining-v1',text:'已支持连续图片和文字合并处理。'};
 const deferred=()=>{let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};};
@@ -14,6 +14,67 @@ function fixture(t,options={}) {
   const notifications=new ReleaseNotifications(config);
   return {root,file,users,sent,records,config,notifications,state:()=>JSON.parse(fs.readFileSync(file,'utf8'))};
 }
+
+test('new release previews use the shared heading and title without writing and match delivery and history exactly',async t=>{
+  const f=fixture(t),input={id:'sleep-memory-v1',title:' 每日睡眠整理 ',text:' \n每日凌晨整理长期记忆。\n保留用户事实的原文依据。 \n'};
+  const expected='【QQ Codex Bridge 更新通知】\n主题：每日睡眠整理\n\n更新内容：\n每日凌晨整理长期记忆。\n保留用户事实的原文依据。';
+  const preview=f.notifications.preview(input);
+  assert.deepEqual(preview,{id:input.id,title:'每日睡眠整理',text:expected,legacy:false});assert.equal(fs.existsSync(f.file),false);assert.equal(fs.existsSync(f.file+'.tmp'),false);assert.equal(f.sent.length,0);assert.equal(f.records.length,0);
+  await f.notifications.broadcast(input);
+  assert(f.sent.every(entry=>entry.text===preview.text));assert(f.records.every(({entry})=>entry.text===preview.text&&entry.title==='每日睡眠整理'));
+  assert.equal(f.state().releases[0].text,input.text);assert.deepEqual(f.state().releases[0].notice,{version:1,title:'每日睡眠整理',text:expected});
+  assert.deepEqual(f.notifications.preview({id:'default-title',text:' 默认主题正文 '}),{id:'default-title',title:'功能更新',text:'【QQ Codex Bridge 更新通知】\n主题：功能更新\n\n更新内容：\n默认主题正文',legacy:false});
+});
+
+test('invalid titles and final message limits reject before ledger creation or any delivery attempt',async t=>{
+  const f=fixture(t),overhead=formatReleaseNotice({text:'x'}).length-1;
+  assert.equal(formatReleaseNotice({text:'更'.repeat(1400-overhead)}).length,1400);
+  assert.match(formatReleaseNotice({title:'题'.repeat(60),text:'正文'}),/主题：题/);
+  const invalid=[
+    ...['',' ','多行\n标题','多行\r标题','含\u0000控制符','题'.repeat(61)].map(title=>({id:'invalid-title',title,text:'正文'})),
+    {id:'oversized',text:'更'.repeat(1401-overhead)},
+    // Local paths grow when rendered as QQ Markdown even when source text fits within 1400 characters.
+    {id:'oversized-markdown',text:'[本机路径](C:\\'+ '*'.repeat(900)+')'},
+  ];
+  for(const input of invalid){assert.throws(()=>f.notifications.preview(input));await assert.rejects(f.notifications.broadcast(input));assert.equal(fs.existsSync(f.file),false);assert.equal(fs.existsSync(f.file+'.tmp'),false);}
+  assert.equal(f.sent.length,0);assert.equal(f.records.length,0);
+});
+
+test('saved titles survive restart and omitted-title repeats while conflicting explicit titles never send',async t=>{
+  const f=fixture(t),input={...release,title:'消息合并'};await f.notifications.broadcast(input);
+  const restored=new ReleaseNotifications(f.config);f.users.push({id:'C'});
+  const preview=restored.preview(release);assert.equal(preview.title,'消息合并');assert.equal(preview.text,f.sent[0].text);
+  const counts=await restored.broadcast(release);assert.equal(counts.skipped,2);assert.equal(counts.sent,1);assert.equal(f.sent.at(-1).text,preview.text);
+  await assert.rejects(restored.broadcast({...release,title:'另一个主题'}),/不同/);assert.throws(()=>restored.preview({...release,title:'另一个主题'}),/不同/);assert.equal(f.sent.length,3);assert.equal(f.state().releases[0].notice.title,'消息合并');
+});
+
+test('legacy release states remain skipped and newly paired recipients receive the exact original text',async t=>{
+  const users=['A','B','C','D','E'].map(id=>({id})),f=fixture(t,{users:()=>users}),text=' \n旧通知的原文及换行必须保留。\n ';
+  const recipients=['sent','failed','unknown','attempted'].map((status,index)=>({userId:users[index].id,status,attemptedAt:'2026-10-15T00:00:00Z'}));
+  fs.mkdirSync(path.dirname(f.file),{recursive:true});fs.writeFileSync(f.file,JSON.stringify({version:1,releases:[{id:release.id,text,recipients}]}));
+  const before=fs.readFileSync(f.file,'utf8'),restored=new ReleaseNotifications(f.config),input={id:release.id,text};
+  assert.deepEqual(restored.preview(input),{id:release.id,title:null,text,legacy:true});assert.equal(fs.readFileSync(f.file,'utf8'),before);
+  await assert.rejects(restored.broadcast({...input,title:'补充标题'}),/不同/);assert.equal(f.sent.length,0);
+  const result=await restored.broadcast(input);assert.equal(result.skipped,4);assert.equal(result.sent,1);assert.deepEqual(f.sent.map(({user})=>user.id),['E']);assert.equal(f.sent[0].text,text);assert.equal(f.records[0].entry.text,text);assert.equal(f.records[0].entry.title,undefined);
+  const saved=f.state().releases[0];assert.equal(saved.text,text);assert.equal(saved.notice,undefined);assert.deepEqual(saved.recipients.slice(0,4),recipients);
+  const again=await new ReleaseNotifications(f.config).broadcast(input);assert.equal(again.skipped,5);assert.equal(again.attempted,0);assert.equal(f.sent.length,1);
+});
+
+test('concurrent new releases keep one selected title and reject a queued title conflict',async t=>{
+  const gate=deferred(),f=fixture(t,{send:async(user,text)=>{f.sent.push({user,text});if(user.id==='A')await gate.promise;return {id:user.id};}}),input={...release,title:'固定主题'};
+  const first=f.notifications.broadcast(input),same=f.notifications.broadcast(release),conflicting=f.notifications.broadcast({...release,title:'冲突主题'});
+  const rejected=assert.rejects(conflicting,/不同/);await new Promise(resolve=>setImmediate(resolve));gate.resolve();const [a,b]=await Promise.all([first,same]);await rejected;
+  assert.equal(a.sent,2);assert.equal(b.skipped,2);assert.deepEqual(f.sent.map(({user})=>user.id),['A','B']);assert(f.sent.every(({text})=>text===formatReleaseNotice(input)));assert.equal(f.state().releases[0].notice.title,'固定主题');
+});
+
+test('corrupt notice metadata fails closed without resetting or rewriting recipient history',t=>{
+  const f=fixture(t),notice={version:1,title:'功能更新',text:formatReleaseNotice(release)};
+  fs.mkdirSync(path.dirname(f.file),{recursive:true});
+  for(const broken of [null,{...notice,version:2},{...notice,title:'多行\n标题'},{...notice,text:notice.text+'篡改'},{...notice,title:' 未规范化 '}]){
+    const data=JSON.stringify({version:1,releases:[{...release,notice:broken,recipients:[{userId:'A',status:'unknown'}]}]});fs.writeFileSync(f.file,data);
+    assert.throws(()=>new ReleaseNotifications(f.config),/损坏/);assert.equal(fs.readFileSync(f.file,'utf8'),data);assert.equal(f.sent.length,0);
+  }
+});
 
 test('each currently paired account gets one durable attempt and one history record',async t=>{
   let f;f=fixture(t,{send:async(user,text)=>{const current=f.state().releases[0].recipients.find(entry=>entry.userId===user.id);assert.equal(current.status,'attempted');assert.equal(current.platformMessageId,undefined);f.sent.push({user,text});return {platformMessageId:`msg-${user.id}`};}});
