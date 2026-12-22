@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { resolveCodexBinary } from './codex-binary.mjs';
 
@@ -122,3 +123,32 @@ export function applyRuntimeEnvironment(environment){
 }
 
 /** Describe capabilities without depending on the command executor's inherited PATH. */
+export function formatRuntimeToolInstructions(diagnostics,{platform=process.platform,runnerPath}={}){
+  if(!diagnostics)return '';
+  const quote=value=>"'"+value.replaceAll("'",platform==='win32'?"''":"'\\''")+"'";
+  const commands=[['node',diagnostics.node?.available?diagnostics.node.path:null],...Object.entries(diagnostics.tools||{}).map(([name,tool])=>[name,tool.available?tool.resolvedPath:null])];
+  const lines=commands.map(([name,file])=>file?`${name}: ${diagnostics.tools?.[name]?.launcher?'通过统一工具入口调用':(platform==='win32'?'& ':'')+quote(file)}`:`${name}: 未发现可调用程序，不能假设可用`);
+  const runner=runnerPath&&diagnostics.node?.available?'\n当前沙盒允许运行 Node 时，可以使用统一工具入口为包装器及其子进程提供工具目录：\n'+(platform==='win32'?'& ':'')+quote(diagnostics.node.path)+' '+quote(runnerPath)+' <工具名> [参数]\n例如把 <工具名> [参数] 替换为 node --version 或 rtk git status --short。\n':'';
+  return '\n宿主运行工具清单（仅表示本机已定位，不等于沙盒已授予执行权限；不是聊天内容）：\n'+lines.join('\n')+runner+'\n沙盒的 PATH 可能不同，单个原生工具可使用清单中的绝对调用；不要因裸命令失败就判断软件不存在。工具入口只给该命令进程补齐工具目录，不修改沙盒、变量过滤或系统 PATH。程序被拒绝访问时应按实际权限/沙盒限制报告，不改 ACL 或安全策略，也不反复更换环境尝试。桥接内置表情等能力使用其专用工具或限权接口，不要求终端能运行 Node。缺少的工具应说明实际缺项，不擅自安装。清单只用于本地执行，不向 QQ 主动粘贴环境路径或调试输出。\n';
+}
+
+export function installRuntimeTools({home,workspace,allowedRoots,diagnostics,environment}){
+  if(!path.isAbsolute(home)||!path.isAbsolute(workspace)||!Array.isArray(allowedRoots)||!allowedRoots.length||allowedRoots.some(root=>typeof root!=='string'||!path.isAbsolute(root)))throw new Error('Invalid runtime tool context');
+  const realWorkspace=fs.realpathSync(workspace),roots=allowedRoots.map(root=>fs.realpathSync(root));
+  const contains=(root,file)=>{const relative=path.relative(root,file);return !relative||!path.isAbsolute(relative)&&relative!=='..'&&!relative.startsWith('..'+path.sep);};
+  if(!fs.statSync(realWorkspace).isDirectory()||roots.some(root=>!fs.statSync(root).isDirectory())||!roots.some(root=>contains(root,realWorkspace)))throw new Error('Runtime tool workspace is outside this QQ account');
+  // Private CODEX_HOME ACLs need not be readable by the sandbox identity.
+  const directory=path.join(realWorkspace,'.qq-runtime');
+  const stat=file=>{try{return fs.lstatSync(file);}catch(error){if(error.code==='ENOENT')return null;throw error;}};
+  const checkDirectory=()=>{const info=stat(directory);if(!info||info.isSymbolicLink()||!info.isDirectory()||!contains(realWorkspace,fs.realpathSync(directory)))throw new Error('Runtime tool directory escaped the account workspace');};
+  const checkFile=file=>{const info=stat(file);if(info&&(info.isSymbolicLink()||!info.isFile()||!contains(directory,fs.realpathSync(file))))throw new Error('Runtime tool file escaped the account workspace');};
+  if(!stat(directory))fs.mkdirSync(directory);checkDirectory();
+  const runnerPath=path.join(directory,'bridge-run-tool.mjs'),manifestPath=path.join(directory,'bridge-runtime-tools.json'),ignorePath=path.join(directory,'.gitignore');
+  for(const file of [runnerPath,manifestPath,ignorePath])checkFile(file);
+  const tools=Object.fromEntries(Object.entries(diagnostics.tools||{}).map(([name,tool])=>[name,tool.available?(tool.launcher||tool.resolvedPath):{available:false}]));
+  tools.node=diagnostics.node?.available?diagnostics.node.path:{available:false};
+  const manifest={version:1,workspace:realWorkspace,allowedRoots:roots,path:pathValues(environment)[0]||'',tools};
+  const write=(file,data)=>{checkDirectory();checkFile(file);const temporary=file+'.'+crypto.randomBytes(6).toString('hex')+'.tmp';fs.writeFileSync(temporary,data,{mode:0o600,flag:'wx'});checkDirectory();checkFile(file);fs.renameSync(temporary,file);};
+  write(ignorePath,'*\n');write(manifestPath,JSON.stringify(manifest,null,2));write(runnerPath,fs.readFileSync(new URL('./runtime-tool-runner.mjs',import.meta.url)));
+  return {runnerPath,instructions:formatRuntimeToolInstructions(diagnostics,{runnerPath})};
+}
