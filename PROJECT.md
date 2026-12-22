@@ -4,7 +4,7 @@
 
 ## 范围与证据
 
-本项目与 Hermes QQ 机器人独立。公开源码仓库为 [Sakata-Eof/qq-codex-bridge](https://github.com/Sakata-Eof/qq-codex-bridge)，采用 MIT 许可。源码、测试和维护文档纳入 Git；凭据、运行数据和账号工作文件不纳入仓库。
+本项目与 Hermes QQ 机器人独立。公开源码仓库为 [Sakata-Eof/qq-codex-bridge](https://github.com/Sakata-Eof/qq-codex-bridge)，采用 [MITNC-1.0](LICENSE) 源码可用许可。源码、测试和维护文档纳入 Git；凭据、运行数据和账号工作文件不纳入仓库。
 
 当前实现覆盖多账号配对与隔离、模型及推理强度选择、任务执行中补充、审批与询问、上下文压缩和会话轮换、全局及私有记忆、媒体收发、QQ 控件、历史检索导出、浏览器登录及进程守护。使用入口见 [README](README.md)。
 

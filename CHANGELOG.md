@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 项目许可由 MIT 改为 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE)，排除 Anthropic 及第 2 条列明的相关方。第三方组件的许可保持不变。
+
 - 控制台连续解码 JSON 请求中的 UTF-8，修复网络分片切开中文或表情字符时保存设置失败或文字损坏的问题。
 
 - Windows 安装与守护自动发现 Node.js，统一注册当前用户自启和快捷方式。Windows、Linux 和 macOS 共用前台启动与环境自检，语音转写可发现 POSIX 系统的 python3。新实例在项目内 work/qq-users/ 创建配对工作目录，已有实例沿用保存的路径。

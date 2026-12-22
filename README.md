@@ -4,7 +4,7 @@
 
 发需求、补充上下文、确认审批、接收文件。每个 QQ 账号拥有独立的工作目录、会话、模型和记忆；电脑上的任务，在手机上也能跟进。
 
-[快速开始](#快速开始) · [QQ 指令](docs/COMMANDS.md) · [维护手册](docs/RUNBOOK.md) · [MIT 许可](LICENSE)
+[快速开始](#快速开始) · [QQ 指令](docs/COMMANDS.md) · [维护手册](docs/RUNBOOK.md) · [MITNC-1.0 许可](LICENSE)
 
 ![消息历史与任务查看](docs/images/message-history.png)
 
@@ -100,4 +100,8 @@ node scripts/probes/setup-ui-preview.mjs  # 合成数据界面预览
 
 预览不连接 QQ 或 Codex，输入 `quit` 退出。真实调用探针与离线测试的区别见[开发约定](CONTRIBUTING.md#验证怎么选)。
 
-[MIT](LICENSE) · 外部软件、模型和平台服务遵循[各自条款](THIRD_PARTY.md)。
+## 许可
+
+本项目采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE) 源码可用许可。第 2 条排除了 Anthropic 及条款列明的相关方。其他使用者可按条款使用、修改、分发和商用，分发时须保留版权声明、许可声明和排除条款。
+
+第三方组件、外部软件、模型和平台服务遵循[各自条款](THIRD_PARTY.md)。
