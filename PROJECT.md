@@ -17,7 +17,11 @@
 | [server.mjs](server.mjs)、[src/app.mjs](src/app.mjs) | 根目录兼容入口与实际服务组装 |
 | [src/paths.mjs](src/paths.mjs) | 统一项目、运行数据、页面及维护脚本路径 |
 | [src/core/accounts.mjs](src/core/accounts.mjs) | 配对账号、独立进程和状态目录 |
+| [src/core/persona.mjs](src/core/persona.mjs)、[defaults/qq-persona.md](defaults/qq-persona.md) | 独立账号人格与默认配置；与表情技能分离 |
+| [src/core/reaction-skill.mjs](src/core/reaction-skill.mjs)、[skills/qq-reactions/SKILL.md](skills/qq-reactions/SKILL.md) | QQ 表情技能的安装、旧入口迁移和选图交接说明 |
 | [src/core/bridge.mjs](src/core/bridge.mjs)、[src/core/codex.mjs](src/core/codex.mjs) | thread/turn、审批、投递与 App Server JSON-RPC |
+| [src/core/runtime-environment.mjs](src/core/runtime-environment.mjs)、[src/core/runtime-tool-runner.mjs](src/core/runtime-tool-runner.mjs) | 宿主工具发现、环境诊断及账号命令统一入口 |
+| [src/media/reaction-broker.mjs](src/media/reaction-broker.mjs)、[src/core/reaction-tool.mjs](src/core/reaction-tool.mjs) | 按账号限权的表情后端、动态工具与旧会话回环接口 |
 | [src/core/message-batches.mjs](src/core/message-batches.mjs) | 按账号及聊天合并连续输入 |
 | [src/core/models.mjs](src/core/models.mjs)、[src/core/memory.mjs](src/core/memory.mjs) | 模型偏好与全局、私有记忆 |
 | [src/qq/](src/qq/) | 网关投递、事件解析、指令菜单、按钮、Markdown、媒体来源校验 |
@@ -29,15 +33,15 @@
 | [src/ops/release-notifications.mjs](src/ops/release-notifications.mjs) | 按稳定发布 ID 记录一次性通知 |
 | [scripts/probes/](scripts/probes/)、[scripts/ops/](scripts/ops/) | 实际调用探针和维护操作 |
 | [tests/](tests/) | 隔离、消息、存储、QQ 投递和浏览器回归测试 |
-| `Start.ps1`、`Stop.ps1`、`Watchdog.ps1`、`Install-*.ps1` | 保留现有启停、守护和安装入口 |
-
-Windows 登录自启、启停与守护见 [运行与维护](docs/RUNBOOK.md#日常入口)，宿主依赖用 `npm run check:env` 检查。
+| `Install.ps1`、`Start.ps1`、`Stop.ps1`、`Restart.ps1`、`Status.ps1`、`Watchdog.ps1` | Windows 安装、自启、启停、重启、状态及守护；原 `Install-*.ps1` 入口保留 |
 
 架构与设计边界见 [ARCHITECTURE](docs/ARCHITECTURE.md)。目录按职责划分，`src/app.mjs` 负责组装；独立模块不应通过导入服务入口取得配置或状态。
 
 ## 环境与数据
 
 使用 Node.js 24 或更高版本和内置 SQLite，npm 依赖由锁文件管理。`npm start` 提供 Windows、Linux 和 macOS 的前台入口，Windows 另有自启和守护脚本。Codex 使用同一系统中已安装、已登录的 App Server。媒体路径还依赖 FFmpeg/FFprobe、Python、faster-whisper 与本地模型，`/voice` 依赖 Windows 语音引擎。
+
+启动时统一发现宿主工具，只在进程内补齐 PATH，保留配置中的原始命令；自动发现的绝对路径用于本次运行。每个账号在自己的工作目录 `.qq-runtime/` 中生成独立的工具清单和命令入口，在沙盒允许运行相应程序时补齐命令及子进程 PATH，仍遵循执行器的变量过滤和账号目录限制。表情通过限权后端执行。用 `npm run check:env` 核对宿主工具，Codex 登录、沙盒执行权限和 QQ 投递仍需分别验收。操作说明见 [运行环境检查](docs/RUNBOOK.md#运行环境检查)。
 
 本机界面默认为 `http://127.0.0.1:17329/`，消息历史为 `/history`。`runtime/` 保存凭据、登录入口、历史数据库、账号状态及 Codex 专属数据。新实例默认在项目内 `work/qq-users/` 下创建账号工作目录，已有实例继续使用配置中的路径。
 
