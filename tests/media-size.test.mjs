@@ -45,6 +45,16 @@ test('attachment downloads retain trusted URL validation across redirects',async
   assert.deepEqual(fs.readdirSync(root),[]);
 });
 
+test('media prepares every direct and quoted file in a large batch',async t=>{
+  const root=fixture(t),media=new Media({},{}),downloads=[];
+  media.download=async url=>downloads.push(url);
+  const files=Array.from({length:64},(_,i)=>({filename:i+'.txt',url:'https://qq.com/'+i}));
+  const e={id:'batch',text:'处理附件',attachments:files.slice(0,60),quoted:[{attachments:files.slice(60)}]};
+  const input=await media.prepare(e,root);
+  assert.deepEqual(downloads,files.map(file=>file.url));
+  assert.equal(input[0].text.split('\n').length,files.length+1);
+});
+
 test('attachment metadata above 50 MiB reaches preparation',async t=>{
   const root=fixture(t),media=new Media({}, {});let downloaded;
   media.download=async(url,target)=>{downloaded={url,target};fs.writeFileSync(target,'downloaded');return target;};

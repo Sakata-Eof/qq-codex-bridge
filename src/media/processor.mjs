@@ -31,7 +31,6 @@ export class Media {
     const folder=path.join(cwd,'.qq-incoming',crypto.createHash('sha256').update(e.id).digest('hex').slice(0,20));fs.mkdirSync(folder,{recursive:true});
     const input=[], notes=[],files=[];
     const attachments=[...(e.attachments||[]),...(e.quoted||[]).flatMap(x=>x.attachments||[])];
-    if(attachments.length>8)throw new Error('单条消息最多处理 8 个附件');
     for(let i=0;i<attachments.length;i++){
       const a=attachments[i],name=String(a.filename||`attachment-${i}`).replace(/[^\p{L}\p{N}._-]/gu,'_').slice(0,120);
       const inferred={'.mp4':'video/mp4','.mov':'video/quicktime','.webm':'video/webm','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.mp3':'audio/mpeg','.wav':'audio/wav','.amr':'audio/amr'}[path.extname(name).toLowerCase()];

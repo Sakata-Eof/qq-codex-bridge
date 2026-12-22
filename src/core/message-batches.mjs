@@ -1,10 +1,8 @@
 const RECEIPT_TTL_MS=86400000;
 const RECEIPT_LIMIT=10000;
-const MAX_ATTACHMENTS=8;
 
 const array=value=>Array.isArray(value)?value:[];
 const sessionKey=e=>JSON.stringify([Boolean(e.group),String(e.chat),String(e.user)]);
-const attachmentCount=e=>array(e.attachments).length+array(e.quoted).reduce((n,q)=>n+array(q.attachments).length,0);
 
 /** Collect consecutive QQ messages without starting another model task per attachment. */
 export class MessageBatches {
@@ -29,19 +27,9 @@ export class MessageBatches {
     const receipt={promise:new Promise(done=>{resolve=done;}),resolve:()=>resolve(),time:now,settled:false};
     if(receiptKey!==null)this.receipts.set(receiptKey,receipt);
     let batch=this.pending.get(key);
-    const count=attachmentCount(e);
-    if(count+(batch?.attachmentCount||0)>MAX_ATTACHMENTS){
-      const err=new Error('连续消息合计最多处理 8 个附件；这条消息未加入已有批次，请减少附件后重发。');
-      err.code='ATTACHMENT_LIMIT';
-      this.observe(e,{stage:'received'});
-      this.observe(e,{stage:'failed',code:'attachment_limit',executionStatus:'failed',deliveryStatus:'not_required'});
-      this.running.add(receipt);
-      void this.report(e,err).finally(()=>{this.running.delete(receipt);this.settle(receipt);});
-      return receipt.promise;
-    }
-    if(!batch){batch={entries:[],attachmentCount:0,startedAt:now,timer:null};this.pending.set(key,batch);this.observe(e,{stage:'received'});batch.taskId=e.taskId;}
+    if(!batch){batch={entries:[],startedAt:now,timer:null};this.pending.set(key,batch);this.observe(e,{stage:'received'});batch.taskId=e.taskId;}
     else if(batch.taskId)e.taskId=batch.taskId;
-    batch.entries.push({event:e,receipt,serial:this.serial++});batch.attachmentCount+=count;
+    batch.entries.push({event:e,receipt,serial:this.serial++});
     this.observe(e,{stage:'merging'});batch.taskId=e.taskId||batch.taskId;
     if(batch.taskId)for(const entry of batch.entries)entry.event.taskId=batch.taskId;
     clearTimeout(batch.timer);

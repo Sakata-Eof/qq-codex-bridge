@@ -83,20 +83,36 @@ test('handler failure calls onError once for the combined batch without retrying
   assert.equal(errors.length,1);assert.equal(errors[0].error,error);assert.equal(errors[0].event.id,'b');assert.equal(f.batches.busy(),true);gate.resolve();await Promise.all([a,b]);t.mock.timers.tick(100);assert.equal(calls.length,1);assert.equal(errors.length,1);assert.equal(f.batches.busy(),false);
 });
 
-test('attachment overflow reports only the rejected message and preserves the pending batch',async t=>{
-  const f=fixture(t),accepted=event('accepted','',{attachments:Array.from({length:7},(_,i)=>image(i))}),rejected=event('rejected','',{attachments:[image('one')],quoted:[{attachments:[image('two')]}]}),a=f.batches.push(accepted),b=f.batches.push(rejected);
-  assert.equal(f.batches.push(rejected),b);await b;assert.equal(f.errors.length,1);assert.equal(f.errors[0].event,rejected);assert.equal(f.errors[0].error.code,'ATTACHMENT_LIMIT');assert.equal(f.batches.pendingFor(accepted),1);
-  t.mock.timers.tick(30);await a;assert.equal(f.calls.length,1);assert.equal(f.calls[0].attachments.length,7);assert.deepEqual(f.calls[0].sourceEvents,[accepted]);
+test('consecutive single-image messages keep merging past eight until the normal delay',async t=>{
+  const f=fixture(t),events=Array.from({length:16},(_,i)=>event(String(i),'',{attachments:[image(i)]}));
+  const receipts=events.map(e=>f.batches.push(e));
+  t.mock.timers.tick(29);assert.equal(f.calls.length,0);
+  t.mock.timers.tick(1);await Promise.all(receipts);
+  assert.equal(f.errors.length,0);assert.equal(f.calls.length,1);
+  assert.deepEqual(f.calls[0].attachments,events.flatMap(e=>e.attachments));
+  assert.deepEqual(f.calls[0].sourceEvents,events);
 });
 
-test('exactly eight attachments including quoted inputs are accepted',async t=>{
-  const f=fixture(t),e=event('eight','',{attachments:Array.from({length:7},(_,i)=>image(i)),quoted:[{attachments:[image('quoted')]}]}),p=f.batches.push(e);
-  t.mock.timers.tick(30);await p;assert.equal(f.calls.length,1);assert.equal(f.errors.length,0);
+test('large attachment batches keep all direct and quoted sources without splitting or replay',async t=>{
+  const f=fixture(t),quote={attachments:[image('quoted')]};
+  const first=event('first','',{attachments:Array.from({length:32},(_,i)=>image(i))});
+  const last=event('last','请一起看',{attachments:[image('last')],quoted:[quote]});
+  const a=f.batches.push(first),b=f.batches.push(last);
+  assert.equal(f.batches.push(last),b);
+  assert.equal(f.batches.pendingFor(last),2);
+  t.mock.timers.tick(30);await Promise.all([a,b]);
+  assert.equal(f.calls.length,1);assert.equal(f.errors.length,0);
+  assert.deepEqual(f.calls[0].attachments,[...first.attachments,...last.attachments]);
+  assert.deepEqual(f.calls[0].quoted,[quote]);
+  assert.deepEqual(f.calls[0].sourceEvents,[first,last]);
 });
 
-test('oversized first message does not create an empty batch and reporting failure is contained',async t=>{
-  let reported=0;const f=fixture(t,{onError:async()=>{reported++;throw new Error('QQ reply failed');}}),e=event('large','',{attachments:Array.from({length:9},(_,i)=>image(i))});
-  await f.batches.push(e);assert.equal(reported,1);assert.equal(f.batches.pendingFor(e),0);assert.equal(f.batches.busy(),false);t.mock.timers.tick(100);assert.equal(f.calls.length,0);
+test('failure to report a batch error still settles receipts',async t=>{
+  let reported=0;
+  const f=fixture(t,{handle:async()=>{throw new Error('handler failed');},onError:async()=>{reported++;throw new Error('QQ reply failed');}});
+  const e=event('failed','test'),receipt=f.batches.push(e);
+  t.mock.timers.tick(30);await receipt;
+  assert.equal(reported,1);assert.equal(f.batches.busy(),false);assert.equal(f.batches.push(e),receipt);
 });
 
 test('zero delay uses the same automatic batching path',async t=>{
